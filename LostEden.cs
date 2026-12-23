@@ -967,7 +967,7 @@ class Eden
                         {
                             o.St -= 8;
                             m.Stun = 1.2f;
-                            o.Sound(3);
+                            o.Sound(12);
                             continue;
                         }
                         o.Hp -= (dragon ? o.Wears(3) ? 13.65f : 39 : 31) * (.45f + .275f * Mode) * o.Mitigation * (covered ? .47f : 1);
@@ -1399,6 +1399,7 @@ class Eden
                             {
                                 o.St -= 8;
                                 n.Cool = 2.5f;
+                                o.Sound(12);
                                 continue;
                             }
                             o.Hp -= (n.Elite ? 46 : 24) * (.45f + .275f * Mode) * o.Mitigation * (covered ? .48f : 1);
@@ -1485,6 +1486,7 @@ class Eden
                             {
                                 p.St -= 8;
                                 m.Stun = 1.2f;
+                                p.Sound(12);
                             }
                             else
                             {
@@ -2237,6 +2239,7 @@ class Eden
                         p.Store(1, stone);
                         p.Store(3, herbs);
                         p.Bag[8] += crowns;
+                        p.Sound(13);
                         p.Tell($"Сундук • камень +{stone}, травы +{herbs}, кроны +{crowns}");
                         return;
                     }
@@ -2730,6 +2733,7 @@ class Eden
                             {
                                 o.St -= 8;
                                 m.Stun = 1.3f;
+                                o.Sound(12);
                                 o.Tell("Парирование! Контратакуйте");
                                 continue;
                             }
@@ -6617,7 +6621,14 @@ void main(){
     class Soundscape : IDisposable
     {
         AudioStream output;
+        readonly Dictionary<string, Sound> clips = new(StringComparer.Ordinal);
+        readonly Dictionary<string, (Music Music, float Gain)> beds = new(StringComparer.Ordinal);
+        static readonly string[] effectNames = ["step-earth", "step-sand", "step-stone", "step-wet", "swing",
+            "heavy-swing", "impact", "metal", "chest", "chop", "mine"];
+        static readonly string[] bedNames = ["forest", "surf", "cave"];
         int tick, lastStep;
+        bool heavySwing;
+        Player? tracked;
         float noise, thud, hit, chime;
         float prevSwing, prevFlash;
         int level;
@@ -6650,27 +6661,105 @@ void main(){
             };
         }
 
+        static string? AudioFile(string key, [System.Runtime.CompilerServices.CallerFilePath] string source = "")
+        {
+            string relative = Path.Combine("audio", key + ".wav");
+            foreach (string root in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(source) ?? "", Directory.GetCurrentDirectory() })
+            {
+                string path = Path.Combine(root, relative);
+                if (File.Exists(path))
+                    return path;
+            }
+            return null;
+        }
         public Soundscape()
         {
             if (!IsAudioDeviceReady())
                 return;
+            foreach (string key in effectNames)
+                if (AudioFile(key) is string path)
+                {
+                    Sound clip = LoadSound(path);
+                    if (IsSoundValid(clip))
+                        clips.Add(key, clip);
+                }
+            foreach (string key in bedNames)
+                if (AudioFile(key) is string path)
+                {
+                    Music music = LoadMusicStream(path);
+                    if (!IsMusicValid(music))
+                        continue;
+                    music.Looping = true;
+                    SetMusicVolume(music, 0);
+                    PlayMusicStream(music);
+                    beds.Add(key, (music, 0));
+                }
             output = LoadAudioStream(16000, 16, 1);
             PlayAudioStream(output);
             ready = true;
+        }
+        bool PlayClip(string key, float volume, float pitch = 1)
+        {
+            if (!clips.TryGetValue(key, out Sound clip))
+                return false;
+            SetSoundPitch(clip, pitch);
+            SetSoundVolume(clip, volume);
+            if (volume > .001f)
+                PlaySound(clip);
+            return true;
+        }
+        bool PlayBed(string key, float gain, float volume, float blend)
+        {
+            if (!beds.TryGetValue(key, out var playing))
+                return false;
+            float next = playing.Gain + (gain - playing.Gain) * blend;
+            SetMusicVolume(playing.Music, next * volume);
+            UpdateMusicStream(playing.Music);
+            beds[key] = (playing.Music, next);
+            return true;
         }
         public unsafe void Render(World map, Player who, bool menu, float volume)
         {
             if (!ready)
                 return;
+            if (tracked != who)
+            {
+                tracked = who;
+                heard = who.AudioId;
+                lastStep = (int)(who.Walk / PI);
+                prevSwing = who.Swing;
+                prevFlash = who.Flash;
+                level = who.Level;
+                heavySwing = false;
+            }
+            if (who.StrikeWind > .27f)
+                heavySwing = true;
             if (who.Swing > prevSwing)
-                hit = 1;
-            if (who.Flash > prevFlash)
+            {
+                string sample = who.Job != 0 ? who.Weapon == 21 ? "mine" : "chop" : heavySwing ? "heavy-swing" : "swing";
+                if (!PlayClip(sample, volume * .60f))
+                    hit = 1;
+                heavySwing = false;
+            }
+            else if (who.StrikeWind <= 0)
+                heavySwing = false;
+            if (who.Flash > prevFlash && !PlayClip("impact", volume * .68f, .84f))
                 thud = 1;
             if (who.Level > level && level > 0)
                 chime = 1;
             int step = (int)(who.Walk / PI);
-            if (step != lastStep && who.Moving && who.Y == 0 && !who.Swim && !who.Raft)
-                thud = Max(thud, who.Duck ? .08f : .34f);
+            if (!menu && step != lastStep && who.Moving && who.Y == 0 && !who.Swim && !who.Raft && !who.Flying)
+            {
+                string surface = map.Inside(who.Pos) != null ? "step-stone" : map.Zone(who.Pos) switch
+                {
+                    0 => "step-sand",
+                    3 or 4 => "step-stone",
+                    5 => "step-wet",
+                    _ => map.Land(who.Pos) < .15f ? "step-wet" : "step-earth"
+                };
+                if (!PlayClip(surface, volume * (who.Duck ? .26f : .62f), Random.Shared.NextSingle() * .15f + .93f))
+                    thud = Max(thud, who.Duck ? .08f : .34f);
+            }
             lastStep = step;
             prevSwing = who.Swing;
             prevFlash = who.Flash;
@@ -6680,6 +6769,10 @@ void main(){
             bool boss = map.Mobs.Any(m => m.Boss && D(m.Pos, who.Pos) < 24);
             bool rain = map.Weather >= 2;
             bool cave = !menu && map.Inside(who.Pos) != null;
+            float crossfade = 1 - Exp(-2.2f * GetFrameTime());
+            bool terrainBed = PlayBed("forest", cave ? 0 : (1 - sea) * (rain ? .29f : .78f), volume, crossfade);
+            bool waterBed = PlayBed("surf", cave ? 0 : sea * .89f, volume, crossfade);
+            bool caveBed = PlayBed("cave", cave ? .82f : 0, volume, crossfade);
             bool wing = map.Mobs.Any(m => m.Kind == 9 && m.Wind > 0 && D(m.Pos, who.Pos) < 40);
             bool smash = map.Mobs.Any(m => m.Kind == 8 && m.Pounce > 0 && D(m.Pos, who.Pos) < 20);
             if (wing && !prevWing)
@@ -6692,7 +6785,19 @@ void main(){
             {
                 heard = who.AudioId;
                 cue = who.Cue;
-                cueAge = 0;
+                bool played = cue switch
+                {
+                    5 => PlayClip("impact", volume * .63f),
+                    6 => PlayClip("impact", volume * .83f, 1.16f),
+                    12 => PlayClip("metal", volume * .64f),
+                    13 => PlayClip("chest", volume * .73f),
+                    _ => false
+                };
+                if (!played)
+                {
+                    cue = cue == 12 ? 3 : cue == 13 ? 10 : cue;
+                    cueAge = 0;
+                }
             }
             if (inCave != cave)
             {
@@ -6709,7 +6814,8 @@ void main(){
                     float t = tick++ / 16000f;
                     float rnd = Random.Shared.NextSingle() * 2 - 1;
                     noise = noise * .955f + .045f * rnd;
-                    float sound = noise * (.1f + sea * (.3f + .22f * Sin(t * 1.14f))) + (rain ? .054f * rnd : 0);
+                    float sound = noise * ((terrainBed ? .022f : .1f) + sea * (waterBed ? .07f : .3f + .22f * Sin(t * 1.14f)))
+                        + (rain ? .054f * rnd : 0);
                     if (fire && rnd > .996f)
                         sound += .16f;
                     if (map.Night || boss || menu)
@@ -6734,7 +6840,8 @@ void main(){
                     if (cave)
                     {
                         float drip = t % 2.1f;
-                        sound += .045f * Sin(347 * t) + .088f * Exp(-drip * 14) * Sin((4650 + 10400 * drip) * drip);
+                        if (!caveBed)
+                            sound += .045f * Sin(347 * t) + .088f * Exp(-drip * 14) * Sin((4650 + 10400 * drip) * drip);
                         sound += Tone(cue, cueAge - .19f, rnd) * .27f;
                     }
                     cueAge += 1 / 16000f;
@@ -6747,6 +6854,10 @@ void main(){
         }
         public void Dispose()
         {
+            foreach (Sound clip in clips.Values)
+                UnloadSound(clip);
+            foreach (var bed in beds.Values)
+                UnloadMusicStream(bed.Music);
             if (ready)
                 UnloadAudioStream(output);
         }
