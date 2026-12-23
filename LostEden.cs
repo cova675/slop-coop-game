@@ -4225,15 +4225,126 @@ class Eden
             AwADADQAOQA5ADIAAQANABMAPwATAA8AQwAPAAwAPQBIADAAAAAOACYAGQA9AAwAAQAkAA0APAAlAFYASQBVAD4AMQA=
             """);
 
-        static void CharacterPart(CharacterMesh mesh, P center, P forward, float x, float y, float z, Color tint)
+        static readonly P[] IdleMotion = [
+            new(0.0000f, 0.0000f, -0.0000f), new(0.0007f, 0.0005f, -0.0003f), new(0.0025f, 0.0020f, -0.0013f),
+            new(0.0049f, 0.0042f, -0.0027f), new(0.0077f, 0.0070f, -0.0045f), new(0.0104f, 0.0101f, -0.0066f),
+            new(0.0125f, 0.0133f, -0.0087f), new(0.0138f, 0.0165f, -0.0109f), new(0.0139f, 0.0194f, -0.0130f),
+            new(0.0132f, 0.0219f, -0.0150f), new(0.0119f, 0.0241f, -0.0167f), new(0.0101f, 0.0258f, -0.0181f),
+            new(0.0080f, 0.0272f, -0.0193f), new(0.0055f, 0.0282f, -0.0202f), new(0.0028f, 0.0288f, -0.0208f),
+            new(0.0000f, 0.0290f, -0.0210f), new(-0.0028f, 0.0286f, -0.0207f), new(-0.0055f, 0.0275f, -0.0199f),
+            new(-0.0080f, 0.0258f, -0.0186f), new(-0.0101f, 0.0236f, -0.0170f), new(-0.0119f, 0.0211f, -0.0152f),
+            new(-0.0132f, 0.0183f, -0.0132f), new(-0.0139f, 0.0155f, -0.0111f), new(-0.0138f, 0.0126f, -0.0090f),
+            new(-0.0125f, 0.0098f, -0.0069f), new(-0.0104f, 0.0071f, -0.0051f), new(-0.0077f, 0.0048f, -0.0034f),
+            new(-0.0049f, 0.0028f, -0.0020f), new(-0.0025f, 0.0013f, -0.0009f), new(-0.0007f, 0.0003f, -0.0002f),
+            new(0.0000f, 0.0000f, -0.0000f)
+        ];
+        static readonly P[] WalkMotion = [
+            new(0.0000f, 0.0000f, -0.0150f), new(0.0030f, 0.0040f, -0.0128f), new(0.0107f, 0.0144f, -0.0071f),
+            new(0.0215f, 0.0289f, 0.0008f), new(0.0335f, 0.0451f, 0.0097f), new(0.0452f, 0.0607f, 0.0183f),
+            new(0.0547f, 0.0735f, 0.0253f), new(0.0602f, 0.0810f, 0.0294f), new(0.0606f, 0.0811f, 0.0294f),
+            new(0.0576f, 0.0749f, 0.0253f), new(0.0520f, 0.0644f, 0.0183f), new(0.0442f, 0.0514f, 0.0097f),
+            new(0.0346f, 0.0379f, 0.0008f), new(0.0238f, 0.0259f, -0.0071f), new(0.0121f, 0.0173f, -0.0128f),
+            new(0.0000f, 0.0140f, -0.0150f), new(-0.0121f, 0.0173f, -0.0128f), new(-0.0238f, 0.0259f, -0.0071f),
+            new(-0.0346f, 0.0379f, 0.0008f), new(-0.0442f, 0.0514f, 0.0097f), new(-0.0520f, 0.0644f, 0.0183f),
+            new(-0.0576f, 0.0749f, 0.0253f), new(-0.0606f, 0.0811f, 0.0294f), new(-0.0602f, 0.0810f, 0.0294f),
+            new(-0.0547f, 0.0735f, 0.0253f), new(-0.0452f, 0.0607f, 0.0183f), new(-0.0335f, 0.0451f, 0.0097f),
+            new(-0.0215f, 0.0289f, 0.0008f), new(-0.0107f, 0.0144f, -0.0071f), new(-0.0030f, 0.0040f, -0.0128f),
+            new(0.0000f, 0.0000f, -0.0150f)
+        ];
+        static readonly P[] SneakMotion = [
+            new(0.0000f, 0.0080f, -0.0550f), new(0.0018f, 0.0118f, -0.0519f), new(0.0067f, 0.0162f, -0.0438f),
+            new(0.0134f, 0.0208f, -0.0321f), new(0.0209f, 0.0253f, -0.0183f), new(0.0281f, 0.0292f, -0.0040f),
+            new(0.0340f, 0.0321f, 0.0093f), new(0.0375f, 0.0338f, 0.0200f), new(0.0378f, 0.0336f, 0.0272f),
+            new(0.0359f, 0.0309f, 0.0323f), new(0.0324f, 0.0262f, 0.0360f), new(0.0275f, 0.0205f, 0.0384f),
+            new(0.0216f, 0.0146f, 0.0399f), new(0.0148f, 0.0093f, 0.0407f), new(0.0076f, 0.0055f, 0.0410f),
+            new(0.0000f, 0.0040f, 0.0410f), new(-0.0076f, 0.0051f, 0.0409f), new(-0.0148f, 0.0079f, 0.0404f),
+            new(-0.0216f, 0.0117f, 0.0391f), new(-0.0275f, 0.0161f, 0.0368f), new(-0.0324f, 0.0203f, 0.0331f),
+            new(-0.0359f, 0.0237f, 0.0278f), new(-0.0378f, 0.0257f, 0.0205f), new(-0.0375f, 0.0258f, 0.0109f),
+            new(-0.0340f, 0.0241f, -0.0006f), new(-0.0281f, 0.0213f, -0.0131f), new(-0.0209f, 0.0179f, -0.0255f),
+            new(-0.0134f, 0.0143f, -0.0369f), new(-0.0067f, 0.0112f, -0.0463f), new(-0.0018f, 0.0089f, -0.0527f),
+            new(0.0000f, 0.0080f, -0.0550f)
+        ];
+        static readonly P[] StrikeMotion = [
+            new(0.0000f, 0.0000f, -0.0000f), new(-0.0074f, 0.0111f, -0.0148f), new(-0.0259f, 0.0389f, -0.0519f),
+            new(-0.0500f, 0.0750f, -0.1000f), new(-0.0741f, 0.1111f, -0.1481f), new(-0.0926f, 0.1389f, -0.1852f),
+            new(-0.1000f, 0.1500f, -0.2000f), new(-0.0947f, 0.1471f, -0.1861f), new(-0.0804f, 0.1381f, -0.1483f),
+            new(-0.0591f, 0.1231f, -0.0922f), new(-0.0330f, 0.1019f, -0.0233f), new(-0.0042f, 0.0742f, 0.0526f),
+            new(0.0250f, 0.0400f, 0.1300f), new(0.0527f, -0.0001f, 0.2037f), new(0.0778f, -0.0426f, 0.2704f),
+            new(0.0991f, -0.0831f, 0.3272f), new(0.1156f, -0.1174f, 0.3713f), new(0.1262f, -0.1411f, 0.3998f),
+            new(0.1300f, -0.1500f, 0.4100f), new(0.1252f, -0.1459f, 0.3986f), new(0.1126f, -0.1350f, 0.3680f),
+            new(0.0947f, -0.1191f, 0.3234f), new(0.0741f, -0.1000f, 0.2704f), new(0.0533f, -0.0797f, 0.2141f),
+            new(0.0350f, -0.0600f, 0.1600f), new(0.0211f, -0.0425f, 0.1126f), new(0.0115f, -0.0278f, 0.0730f),
+            new(0.0053f, -0.0159f, 0.0416f), new(0.0019f, -0.0072f, 0.0187f), new(0.0003f, -0.0018f, 0.0047f),
+            new(0.0000f, 0.0000f, -0.0000f)
+        ];
+        static readonly P[] SwimMotion = [
+            new(0.0000f, 0.0000f, -0.0000f), new(0.0025f, 0.0035f, 0.0024f), new(0.0089f, 0.0125f, 0.0088f),
+            new(0.0180f, 0.0250f, 0.0176f), new(0.0280f, 0.0390f, 0.0275f), new(0.0378f, 0.0526f, 0.0370f),
+            new(0.0457f, 0.0636f, 0.0448f), new(0.0504f, 0.0701f, 0.0494f), new(0.0507f, 0.0696f, 0.0497f),
+            new(0.0481f, 0.0600f, 0.0473f), new(0.0434f, 0.0435f, 0.0433f), new(0.0369f, 0.0233f, 0.0383f),
+            new(0.0290f, 0.0023f, 0.0332f), new(0.0199f, -0.0164f, 0.0286f), new(0.0101f, -0.0298f, 0.0253f),
+            new(0.0000f, -0.0350f, 0.0240f), new(-0.0101f, -0.0298f, 0.0253f), new(-0.0199f, -0.0164f, 0.0286f),
+            new(-0.0290f, 0.0023f, 0.0332f), new(-0.0369f, 0.0233f, 0.0383f), new(-0.0434f, 0.0435f, 0.0433f),
+            new(-0.0481f, 0.0600f, 0.0473f), new(-0.0507f, 0.0696f, 0.0497f), new(-0.0504f, 0.0701f, 0.0494f),
+            new(-0.0457f, 0.0636f, 0.0448f), new(-0.0378f, 0.0526f, 0.0370f), new(-0.0280f, 0.0390f, 0.0275f),
+            new(-0.0180f, 0.0250f, 0.0176f), new(-0.0089f, 0.0125f, 0.0088f), new(-0.0025f, 0.0035f, 0.0024f),
+            new(0.0000f, 0.0000f, -0.0000f)
+        ];
+
+        static readonly CharacterMesh HarpoonMesh = CharacterMesh.Read("""
+            EAAakgAAktbmkgAAkioxwwAAw7HPwwAAw09u7gAA7saS7gAA7joCbgAAbv7+bgAAbgICAAAAAwABAAQAAAABAAYABQADAAYAAgAD
+            AAQABwAEAAkACAAGAAkABQAGAAsACgAEAAsABwAJAAwACAAJAA4ADQALAA4ACgALAAwADwAMAA4ADwACAAEAAAABAAUABAABAAIA
+            BgADAAcABgADAAAABAAEAAUACQAGAAoACQAGAAcACwAEAAgACwAJAA0ADAAJAAoADgALAA8ADgALAAgADAAMAA0ADgA=
+            """);
+        static readonly CharacterMesh AxeMesh = CharacterMesh.Read("""
+            FAASkgDfkvmskgDfkgdfyQAEydyqyQAEySRrCgAMCrmuCgAMCkdAPQD0PbyoPQD0PUQZbgDkbvWwbgDkbgsDAAEAAAAAAAUABAAB
+            AAYABQADAAYAAgAAAAcAAwAEAAkACAAFAAoACQAHAAoABgAEAAsABwAJAAwACAAKAA0ACQAKAA8ADgALAAwADwANABAADAAOABEA
+            DQAOABMAEgAPABAAEwARABMAEAADAAIAAQAAAAEABQABAAIABgADAAcABgAAAAQABwAEAAUACQAFAAYACgAHAAsACgAEAAgACwAJ
+            AA0ADAAKAA4ADQAKAAsADwALAAgADAANABEAEAAOABIAEQAOAA8AEwAPAAwAEAARABIAEwA=
+            """);
+        static readonly CharacterMesh PickMesh = CharacterMesh.Read("""
+            FAAckgAakv0ZkgAakgMuugAVuuL8ugAVuh415AAL5NDh5AAL5DBGQgD6QrWvQgD6QkstbgDzbtK5bgDzbi4CAAAAAwABAAQAAAAB
+            AAYABQADAAYAAgADAAQABwAFAAgABAAGAAkABQAGAAsACgAHAAgACwAJAAwACAAKAA0ACQAKAA8ADgALAAwADwANABAADAAOABEA
+            DQAOABMAEgAPABAAEwARABMAEAACAAEAAAABAAUABAABAAIABgADAAcABgADAAAABAAFAAkACAAGAAoACQAGAAcACwAHAAQACAAJ
+            AA0ADAAKAA4ADQAKAAsADwALAAgADAANABEAEAAOABIAEQAOAA8AEwAPAAwAEAARABIAEwA=
+            """);
+        static readonly CharacterMesh BowMesh = CharacterMesh.Read("""
+            FADdkgDPksHAkgDPkj8AxQDqxbHUxQDqxU8uAAASALz1AAASAERRPwA9P88oPwA9PzEzbgArbuIjbgArbh4CAAAAAwABAAQAAAAB
+            AAYABQADAAYAAgADAAQABwAEAAkACAAFAAoACQAHAAoABgAEAAsABwAIAA0ADAAJAA4ADQALAA4ACgAIAA8ACwAMABEAEAAOABEA
+            DQAOABMAEgAMABMADwAQABIAEwACAAEAAAABAAUABAABAAIABgADAAcABgADAAAABAAEAAUACQAFAAYACgAHAAsACgAEAAgACwAI
+            AAkADQAJAAoADgALAA8ADgAIAAwADwAMAA0AEQAOABIAEQAOAA8AEwAMABAAEwAQABEAEgA=
+            """);
+        static readonly CharacterMesh RelicMesh = CharacterMesh.Read("""
+            FAA6kgAAktPGkgAAki1RuwDxu7eQuwDxu0k08wDu86qp8wDu81ZVNgD2Ns2YNgD2NjMibgAgbv4ebgAgbgIDAAEAAAABAAQAAAAC
+            AAUAAQACAAcABgADAAQABwAFAAgABAAFAAoACQAHAAoABgAHAAgACwAIAA0ADAAKAA0ACQAKAA8ADgAIAA8ACwAMABEAEAANABIA
+            EQAPABIADgAMABMADwAQABIAEwADAAIAAQABAAUABAACAAYABQACAAMABwADAAAABAAFAAkACAAFAAYACgAHAAsACgAHAAQACAAI
+            AAkADQAKAA4ADQAKAAsADwAIAAwADwAMAA0AEQANAA4AEgAPABMAEgAMABAAEwAQABEAEgA=
+            """);
+        static readonly CharacterMesh CrystalMesh = CharacterMesh.Read("""
+            EAAdkgD2ktXQkgD2kitHvQD3vbenvQD3vUlZJQANJcLBJQANJT4gbgAebv0bbgAebgMCAAAAAwAAAAUABAACAAUAAQACAAcABgAA
+            AAcAAwAEAAkACAAFAAoACQAHAAoABgAEAAsABwAIAA0ADAAJAA4ADQALAA4ACgAIAA8ACwAMAA4ADwACAAEAAAAAAAEABQACAAYA
+            BQACAAMABwAAAAQABwAEAAUACQAFAAYACgAHAAsACgAEAAgACwAIAAkADQAJAAoADgALAA8ADgAIAAwADwAMAA0ADgA=
+            """);
+
+        static P Motion(P[] frames, float phase)
         {
-            P side = P.Cross(forward, Up);
+            float frame = Sat(phase) * (frames.Length - 1);
+            int i = Math.Min((int)frame, frames.Length - 2);
+            return P.Lerp(frames[i], frames[i + 1], frame - i);
+        }
+        static P PoseOffset(P sample, P right, P vertical, P forward) =>
+            right * sample.X + vertical * sample.Y + forward * sample.Z;
+        static float Cycle(float phase) => phase / Tau - Floor(phase / Tau);
+        static void CharacterPart(CharacterMesh mesh, P center, P forward, float x, float y, float z, Color tint) =>
+            MeshPart(mesh, center, P.Cross(forward, Up), Up, -forward, new P(x, y, z), tint);
+        static void MeshPart(CharacterMesh mesh, P center, P side, P vertical, P back, P scale, Color tint)
+        {
             Rlgl.Begin((int)DrawMode.Triangles);
             Rlgl.Color4ub(tint.R, tint.G, tint.B, tint.A);
             foreach (ushort index in mesh.Indices)
             {
-                P point = mesh.Points[index];
-                P vertex = center + side * (point.X * x) + Up * (point.Y * y) - forward * (point.Z * z);
+                P point = mesh.Points[index] * scale;
+                P vertex = center + side * point.X + vertical * point.Y + back * point.Z;
                 Rlgl.Vertex3f(vertex.X, vertex.Y, vertex.Z);
             }
             Rlgl.End();
@@ -5224,7 +5335,9 @@ void main(){
             float windUp = Sin(Sat(m.Wind / .52f) * PI);
             float lunge = Sin(m.Pounce * PI);
             float breath = Sin(time * 3 + q.X) * .013f;
-            P b = foot + Up * k * ((shell ? .28f : .56f) + (rabbit ? .31f * Abs(gait) : .042f * Abs(gait)) + breath - .087f * windUp) + f * (.226f * lunge - .128f * windUp);
+            P motion = Motion(WalkMotion, Cycle(m.Stride)) * m.Motion;
+            P b = foot + Up * k * ((shell ? .28f : .56f) + (rabbit ? .23f * Abs(gait) : 0) + breath - .087f * windUp)
+                + f * (.226f * lunge - .128f * windUp) + PoseOffset(motion, r, Up, f) * k;
             Color paint = Shade(rabbit ? (w.Zone(q) == 3 ? 0xfffaf8 : 0xe1b99a) : shell ? 0x8cb049 : fox ? 0xe76328 : 0x754334, q);
             Color cream = Shade(shell ? 0xebd675 : rabbit ? 0xfff1de : fox ? 0xffe6bb : 0xe69d7c, q), dark = Shade(0x332139, q);
             Shadow(foot, k * .65f);
@@ -5338,7 +5451,8 @@ void main(){
             P a = Ground(q), f = Flat(Dir(yaw)), r = P.Cross(f, Up);
             P hip = a + Up * ((.94f + .055f * bounce - .095f * charge) * size) + r * .039f * stride;
             P chest = hip + Up * (.518f + .017f * rest) * size + f * (.084f * n.Motion + .24f * thrust - .18f * flinch) + r * .019f * rest;
-            P h = chest + Up * (.319f * size) + f * (.024f + .041f * n.Motion);
+            P movement = Motion(WalkMotion, Cycle(n.Phase)) * n.Motion;
+            P h = chest + Up * (.319f * size) + f * (.024f + .041f * n.Motion) + PoseOffset(movement, r, Up, f) * .45f;
             Color dye = Shade(clan switch
             {
                 0 => 0xff992f,
@@ -5583,8 +5697,9 @@ void main(){
             if (cave.Ready <= w.Time)
             {
                 P gem = altar + Up * (1.97f + .21f * Sin(time * 3));
-                Rod(gem - Up * .94f, gem, .003f, .59f, shine, 5);
-                Rod(gem, gem + Up * .77f, .59f, .002f, C(White), 5);
+                CharacterPart(CrystalMesh, gem, Flat(Dir(time * .62f)), .60f, .88f, .58f, shine);
+                CharacterPart(CrystalMesh, gem - Up * .35f + Flat(Dir(time * .62f + PI / 2)) * .39f,
+                    Flat(Dir(-time * .45f)), .28f, .53f, .27f, C(0xcdf9e7));
                 for (int j = 0; j < 10; j++)
                     Rock(gem + Flat(Dir(j * 2.4f + time) * 1.47f, Sin(j + time)), .06f, shine);
             }
@@ -5646,7 +5761,9 @@ void main(){
             else
             {
                 Color hide = Shade(0x8c293a, q), scale = Shade(0x39263f, q), wing = Shade(0xdf583a, q);
-                float flap = Sin(time * 4.8f), rise = 2.79f + .46f * flap - .98f * swing;
+                float flap = Sin(time * 4.8f);
+                P stroke = Motion(SwimMotion, Cycle(time * 4.8f));
+                float rise = 2.79f + .42f * flap + stroke.Y * 1.8f - .98f * swing;
                 P b = a + Up * rise;
                 CharacterPart(ShellMesh, b, f, 1.13f, .92f, 1.92f, hide);
                 Oval(b - Up * .46f + f * .26f, f, .82f, .62f, 1.54f, Shade(0xe4a158, q));
@@ -5809,7 +5926,7 @@ void main(){
                 a = Flat(q, Wave(q) + .225f);
             if (p.Swim)
             {
-                P neck = Flat(q, Wave(q) + .08f);
+                P neck = Flat(q, Wave(q) + .08f) + PoseOffset(Motion(SwimMotion, Cycle(p.Stroke)), r, Up, f);
                 Hood(p, neck + Up * (.23f + .05f * Cos(p.Stroke * 2)), f, r, shirt, npc);
                 Rod(neck, neck - f * .79f - Up * .16f, .31f, .2f, shirt);
                 for (int i = -1; i <= 1; i += 2)
@@ -5839,9 +5956,12 @@ void main(){
             }
             float motion = p.Moving ? 1 : 0;
             float attack = Sin(PI * Sat(p.Swing / .32f));
+            P strike = Motion(StrikeMotion, 1 - Sat(p.Swing / .32f));
+            P gait = Motion(p.Moving ? p.Duck ? SneakMotion : WalkMotion : IdleMotion,
+                Cycle(p.Moving ? p.Walk : time * 2.6f + q.X));
             float prep = Sat(p.Hold);
             int weapon = p.Job != 0 && w.Nearby(p) is Node active ? w.Tool(active) : p.Weapon;
-            a += Up * (motion * .061f * Abs(Cos(p.Walk)) - .089f * prep) + r * (motion * .034f * Sin(p.Walk)) + f * .105f * attack;
+            a += PoseOffset(gait + strike * .24f, r, Up, f) - Up * (.089f * prep);
             P shoulder = a + Up * (1.17f + .027f * Sin(time * 4 + q.X)) + f * (pose == 3 ? .45f : 0);
             P core = shoulder - Up * .276f;
             CharacterPart(ShellMesh, core - f * .275f, f, .326f, .371f, .205f, pants);
@@ -5886,7 +6006,7 @@ void main(){
                 if (p.Block)
                     hand = shoulder + f * .42f + r * i * .178f + Up * .07f;
                 else if (i == 1)
-                    hand += f * (.321f * attack - .24f * prep) + Up * (.35f * prep + .12f * attack);
+                    hand += PoseOffset(strike, r, Up, f) + (Up * .35f - f * .24f) * prep;
                 P arm = shoulder + r * i * .326f - Up * .092f - f * .31f * step;
                 Rock(arm, .158f, shirt);
                 P elbow = Limb(arm, hand, r * i - f - Up, .557f, .12f, shirt, shirt);
@@ -5899,13 +6019,48 @@ void main(){
                 if (i == 1 && weapon > 0)
                 {
                     P tip = hand + Up * (.75f - attack * .83f) + f * (.28f + .47f * attack - .55f * prep);
-                    Rod(hand, tip, .04f, .035f, Shade(0xc8ae74, q));
-                    if (weapon == 10)
-                        Rod(tip, tip + f * .23f, .06f, .12f, Shade(0xb7c5c6, q));
-                    if (weapon == 21)
-                        for (int j = -1; j <= 1; j += 2)
-                            Rod(tip, tip + f * j * .28f - Up * .09f, .07f, .01f, Shade(0xb7c5c6, q));
+                    HeldEquipment(weapon, hand, tip, r, 1.25f, prep);
                 }
+            }
+        }
+        void HeldEquipment(int item, P grip, P tip, P side, float scale, float charge)
+        {
+            P axis = P.Normalize(tip - grip);
+            side = P.Normalize(side - axis * P.Dot(axis, side));
+            Color gripColor = C(0x44332f), metal = C(0xa6c6bd), brace = C(0xc68a54);
+            void Part(CharacterMesh mesh, P center, P edge, P up, P dimensions, Color tint) =>
+                MeshPart(mesh, center, edge, up, P.Cross(edge, up), dimensions * scale, tint);
+            if (item == 11)
+            {
+                for (int i = -1; i <= 1; i += 2)
+                {
+                    P limb = axis * i;
+                    Part(BowMesh, grip + limb * (.235f * scale), side * i, limb, new P(.17f, .24f, .032f), brace);
+                    P nock = grip + limb * (.468f * scale) + side * (i * .06f * scale);
+                    DrawLine3D(nock, grip + P.Cross(side, axis) * ((.083f + .22f * charge) * scale), C(0xf2dfac));
+                }
+                Rod(grip - axis * (.077f * scale), grip + axis * (.077f * scale), .035f * scale, .035f * scale, gripColor, 8);
+                return;
+            }
+            Rod(grip - axis * (.15f * scale), tip, .032f * scale, .023f * scale, gripColor, 8);
+            for (int i = 0; i < 4; i++)
+            {
+                P ring = grip + axis * ((i * .036f - .064f) * scale);
+                Rod(ring, ring + axis * (.016f * scale), .037f * scale, .036f * scale, C(i % 2 == 0 ? 0x876b56 : 0x73604b), 8);
+            }
+            Rod(tip - axis * (.07f * scale), tip + axis * (.036f * scale), .048f * scale, .041f * scale, brace, 8);
+            switch (item)
+            {
+                case 9:
+                    Part(HarpoonMesh, tip + axis * (.14f * scale), side, axis, new P(.079f, .17f, .043f), metal);
+                    break;
+                case 10:
+                    Part(AxeMesh, tip - side * (.087f * scale), axis, -side, new P(.109f, .134f, .045f), metal);
+                    break;
+                case 21:
+                    for (int i = -1; i <= 1; i += 2)
+                        Part(PickMesh, tip + side * (i * .095f * scale), axis * i, -side * i, new P(.072f, .126f, .045f), metal);
+                    break;
             }
         }
         void DungeonBlade(P hand, P aim, P side, int kind, float size)
@@ -5915,7 +6070,9 @@ void main(){
             P normal = P.Cross(edge, dir);
             bool hook = kind == 2;
             Color vein = C(hook ? 0x43f4eb : 0xffb54a), metal = C(hook ? 0x6694af : 0x797599);
-            P H(float t) => hand + size * (dir * t + (hook ? edge * .32f * t * t : P.Zero));
+            P H(float t) => hand + size * dir * t;
+            MeshPart(RelicMesh, H(.47f), edge, dir, normal, new P(hook ? .085f : .114f, .36f, .029f) * size, metal);
+            Rod(H(.21f) + normal * (.03f * size), H(.72f) + normal * (.017f * size), .012f * size, .003f * size, vein, 6);
             Rod(H(-.16f), H(.115f), .034f * size, .027f * size, C(0x302337), 8);
             Rock(H(-.16f), .047f * size, vein);
             for (int i = -1; i <= 1; i += 2)
@@ -5923,18 +6080,6 @@ void main(){
                 P guard = H(.115f) + edge * (i * .136f * size);
                 Rod(H(.115f), guard, .051f * size, .029f * size, C(Gold), 6);
                 Rod(guard, guard + dir * (.064f * size), .029f * size, .003f, vein, 6);
-                for (int j = 0; j < 7; j++)
-                {
-                    float a = .12f + j * .094f, b = a + .094f;
-                    float Width(int k) => k == 7 ? 0 : size * (hook ? .042f : .068f) * (k == 5 ? 1.18f : 1);
-                    P l = H(a) + i * edge * Width(j), r = H(b) + i * edge * Width(j + 1);
-                    for (int k = -1; k <= 1; k += 2)
-                    {
-                        P p = H(a) + normal * (k * .019f * size), q = H(b) + normal * (k * .019f * size);
-                        Cloth(l, r, q, p, i > 0 ? metal : C(0xe1f6ff));
-                        Rod(p, q, .006f * size, .006f * size, vein, 5);
-                    }
-                }
             }
         }
         void Bracer(Player hero, P elbow, P hand)
@@ -5956,13 +6101,15 @@ void main(){
             P r = P.Normalize(P.Cross(look, Up)), u = P.Cross(r, look);
             float beat = Sat(me.Swing / .32f);
             float swing = Sin(PI * beat), wind = Sat(me.Hold) + .46f * Sin(PI * Sat((beat - .64f) / .36f));
-            float gait = me.Moving ? Sin(me.Walk) : 0;
+            P gait = Motion(me.Swim ? SwimMotion : me.Moving ? me.Duck ? SneakMotion : WalkMotion : IdleMotion,
+                Cycle(me.Swim ? me.Stroke : me.Moving ? me.Walk : time * 2.6f));
+            P strike = Motion(StrikeMotion, 1 - beat);
             int weapon = me.Job != 0 && w.Nearby(me) is Node current ? w.Tool(current) : me.Weapon;
             foreach (int i in new[] { -1, 1 })
             {
                 P g = me.Anim > 0 ? Gesture(me.Pose, time, i) * .24f : P.Zero;
                 P hand = Eye + look * (.53f + g.Z + swing * .17f) + r * (i * .29f + g.X - i * (me.Block ? .2f : swing * .12f)) + u * (-.24f + g.Y + (me.Block ? .16f : 0) + .017f * Sin(me.Walk) + swing * .11f);
-                hand += r * .021f * gait + look * .024f * gait * i + u * (.005f * Sin(time * 3) - .021f * Abs(gait));
+                hand += PoseOffset(gait * .38f + (i == 1 ? strike * .54f : P.Zero), r, u, look);
                 if (i == 1)
                     hand += u * .081f * wind - look * .105f * wind + r * .061f * wind;
                 if (me.Swim)
@@ -5992,26 +6139,7 @@ void main(){
                 if (i < 0 || weapon == 0 || me.Swim)
                     continue;
                 P tip = hand + look * (weapon == 9 ? .98f : .26f) + u * (.42f - swing * .43f) - r * swing * .26f - look * .135f * wind + u * .094f * wind;
-                Rod(hand - u * .16f, tip, .028f, .021f, C(0xad6037));
-                Rock(hand - u * .16f, .034f, glove);
-                for (int band = 0; band < 3; band++)
-                    Rod(P.Lerp(hand, tip, .68f + .06f * band), P.Lerp(hand, tip, .724f + .06f * band), .029f, .029f, C(band == 1 ? Gold : Ink));
-                if (weapon == 9)
-                    Rod(tip, tip + look * .23f, .058f, 0, C(0xc4d9d7));
-                if (weapon == 10)
-                {
-                    Rod(tip + r * .061f, tip - r * .066f, .058f, .052f, C(0x40516b), 8);
-                    Rod(tip - r * .045f, tip - r * .145f, .044f, .095f, C(0x8db4c4), 5);
-                    Rod(tip - r * .145f, tip - r * .165f, .095f, .102f, C(0xfafad8), 5);
-                }
-                if (weapon == 21)
-                    foreach (int side in new[] { -1, 1 })
-                        Rod(tip, tip + r * side * .21f - u * .08f, .055f, .006f, C(0x98b1bd), 6);
-                if (weapon == 11)
-                {
-                    Rod(hand, hand - u * .39f + look * .26f, .025f, .015f, C(0x835136));
-                    DrawLine3D(tip, hand - u * .39f + look * .26f, C(0xe4ddbb));
-                }
+                HeldEquipment(weapon, hand, tip, r, 1, wind);
             }
         }
         public void Draw(World map, Player player, float yaw, float pitch, bool title)
@@ -6120,7 +6248,17 @@ void main(){
             foreach (var t in w.Drops)
                 if (Visible(t.Pos))
                 {
-                    Box(Ground(t.Pos) + Up * .27f, .65f, .55f, .5f, C(0xe8a543));
+                    P pack = Ground(t.Pos) + Up * .32f;
+                    P front = Flat(Dir(t.Pos.X));
+                    CharacterPart(ShellMesh, pack, front, .37f, .32f, .25f, Shade(0x976441, t.Pos));
+                    CharacterPart(HelmetMesh, pack + front * .19f - Up * .10f, front, .29f, .19f, .10f, Shade(0xc38d56, t.Pos));
+                    P across = P.Cross(front, Up);
+                    for (int i = -1; i <= 1; i += 2)
+                    {
+                        P strap = pack + across * (i * .17f) + front * .28f;
+                        Rod(strap - Up * .19f, strap + Up * .18f - front * .05f, .026f, .023f, C(0x423e31));
+                        Rock(strap, .047f, C(Gold));
+                    }
                     Labels.Add((t.Pos, 1, "Рюкзак", 0xffd388));
                 }
             foreach (var m in w.Mobs)
@@ -6169,7 +6307,20 @@ void main(){
         }
     }
     static Font font, heavy;
-    const int White = 0xf5f2e7, Gold = 0xffbd54, Mint = 0x62f5ca, Gray = 0xc3c6d9, Ink = 0x19192e;
+    const int White = 0xf1eddd, Gold = 0xe9a960, Mint = 0x98d9bd, Gray = 0xb9c9bd, Ink = 0x152522;
+    const int Seam = 0x405d51, PanelFill = 0x253a32;
+    static void Plate(int x, int y, int width, int height, int color, int alpha)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+        int cut = Math.Min(8, Math.Min(width, height) / 3);
+        Color fill = C(color, alpha);
+        DrawRectangle(x + cut, y, width - cut * 2, height, fill);
+        DrawRectangle(x, y + cut, cut, height - cut, fill);
+        DrawRectangle(x + width - cut, y, cut, height - cut, fill);
+        DrawTriangle(new V(x + cut, y), new V(x, y + cut), new V(x + cut, y + cut), fill);
+        DrawTriangle(new V(x + width - cut, y + height - cut), new V(x + width - cut, y + height), new V(x + width, y + height - cut), fill);
+    }
     static bool Press(int key) => IsKeyPressed((K)key);
     static bool Held(int key) => IsKeyDown((K)key);
     static bool Click => IsMouseButtonPressed(MouseButton.Left);
@@ -6183,8 +6334,10 @@ void main(){
     static bool Button(string s, int x, int y, int w, int h = 38, bool primary = false)
     {
         bool over = CheckCollisionPointRec(GetMousePosition(), new Rectangle(x, y, w, h));
-        int bg = over ? Mint : primary ? Gold : 0x273b40;
-        Rect(x, y, w, h, bg, over || primary ? 255 : 234);
+        int bg = over ? Mint : primary ? Gold : PanelFill;
+        Plate(x, y, w, h, bg, over || primary ? 255 : 238);
+        if (!over && !primary)
+            Rect(x + 10, y + h - 2, w - 20, 1, Seam);
         Txt(s, x + w / 2, y + (h - 20) / 2, 19, over || primary ? Ink : White, true, primary);
         return over && Click;
     }
@@ -7217,13 +7370,15 @@ void main(){
         static readonly string[] tabKeys = ["Tab", "I", "C", "B", "T", "K", "M", "J", "F1"];
         static void Tile(int x, int y, int width, int height, int color, int alpha = 245)
         {
-            DrawRectangleRounded(new Rectangle(x, y, width, height), .37f, 6, C(color, alpha));
+            Plate(x, y, width, height, color, alpha);
         }
         bool Glyph(int symbol, string hint, int x, int y, int width, int height, bool on = false, string key = "", bool enabled = true)
         {
             bool over = Over(x, y, width, height);
-            Tile(x, y, width, height, on ? Gold : over ? Mint : 0x43445c);
-            Tile(x + 2, y + 2, width - 4, height - 4, on ? 0x443146 : over ? 0x2a4552 : Ink, 255);
+            Tile(x, y, width, height, on ? Gold : over ? Mint : Seam);
+            Tile(x + 1, y + 1, width - 2, height - 2, on ? 0x4a3728 : over ? 0x345348 : Ink, 255);
+            if (on)
+                Rect(x + 10, y + height - 3, width - 20, 2, Gold);
             if (over)
                 tip = hint;
             Icon(symbol, x + width / 2 + (key == "" ? 0 : 15), y + height / 2, height - 10);
@@ -7383,10 +7538,16 @@ void main(){
             scene.mannequin.Hue = opt.Hue;
             scene.mannequin.Hat = opt.Hat;
             scene.Draw(intro, spectator, 2.88f + .09f * Sin((float)GetTime() * .18f), -.15f, true);
-            DrawRectangleGradientH(0, 0, 810, 720, C(0x07151d, 252), C(0x0b1923, 0));
-            Rect(44, 40, 44, 3, Gold);
-            Icon(38, 120, 40, 32);
-            Txt("LOST EDEN", 40, 62, 70, White, false, true);
+            DrawRectangleGradientH(0, 0, 790, 720, C(0x0c1a17, 253), C(0x142823, 0));
+            Tile(24, 152, 434, 438, Ink, 219);
+            Rect(46, 151, 386, 1, Seam);
+            Rect(46, 585, 386, 1, Seam);
+            DrawCircleLines(62, 50, 16, C(Gold));
+            DrawLineEx(new V(55, 57), new V(69, 43), 2, C(Gold));
+            Txt("БЕРЕГ ГОЛОСОВ", 89, 42, 17, Mint, false, true);
+            Txt("Lost Eden", 41, 65, 72, White, false, true);
+            Txt("ЭКСПЕДИЦИЯ", 46, 164, 15, Gold, false, true);
+            Rect(46, 445, 384, 1, Seam);
 
             Edit("name", "Имя выжившего", ref opt.Name, 46, 200, 215, 14);
             Edit("seed", "Seed мира", ref opt.Seed, 274, 200, 156, 8, true);
@@ -7409,7 +7570,7 @@ void main(){
                 Start(1);
                 return;
             }
-            if (Glyph(66, "Одиночная игра", 292, 380, 138, 48))
+            if (Button("Одиночная", 292, 380, 138, 48))
             {
                 Start(0);
                 return;
@@ -7607,19 +7768,13 @@ void main(){
         }
         void Bar(int x, int y, string caption, float value, float max, int col)
         {
-            Tile(x, y, 185, 23, Ink, 222);
-            Icon(caption switch
-            {
-                "Жизнь" => 33,
-                "Силы" => 34,
-                "Еда" => 5,
-                _ => 35
-            }, x + 15, y + 12, 20);
-            Tile(x + 32, y + 8, 106, 8, 0x44435a);
-            int length = (int)(106 * Sat(value / max));
+            Rect(x, y + 4, 3, 15, col);
+            Txt(caption, x + 10, y + 1, 14, White, false, true);
+            Txt(((int)Max(0, value)).ToString(), x + 163, y + 1, 15, White, true, true);
+            Rect(x + 62, y + 9, 81, 3, Seam);
+            int length = (int)(81 * Sat(value / max));
             if (length > 0)
-                Tile(x + 32, y + 8, length, 8, col);
-            Txt(((int)Max(0, value)).ToString(), x + 161, y + 3, 16, White, true, true);
+                Rect(x + 62, y + 9, length, 3, col);
         }
         void Hud()
         {
@@ -7766,6 +7921,7 @@ void main(){
                     Txt(v.Ready > w.Time ? "Алтарь • " + (int)(v.Ready - w.Time) + " с" : w.Mode > 0 && !v.Beaten ? "Победите тролля" : "E    Кристалл и реликвия", 655, 461, 18, Gold, true);
                 }
             }
+            Tile(14, 574, 199, 110, Ink, 229);
             Bar(22, 582, "Жизнь", p.Hp, p.MaxHp, 0xf16a54);
             Bar(22, 607, "Силы", p.St, p.MaxSt, Mint);
             Bar(22, 632, "Еда", p.Food, 100, Gold);
@@ -7781,18 +7937,28 @@ void main(){
                 Txt($"Y   Рация   {(int)p.Battery} с   /   R • заряд", 33, 118, 16, Gold);
             if (audio.Talking || audio.Failed)
                 Txt(audio.Failed ? "Нет микрофона" : "V   В эфире", 34, 88, 18, Mint);
+            const int rack = 309;
+            Tile(rack, 634, 662, 63, Ink, 238);
+            Rect(rack + 13, 635, 636, 1, Seam);
             for (int i = 0; i < 10; i++)
             {
-                int n = i == 9 ? 21 : slots[i], x = 313 + i * 66;
+                int n = i == 9 ? 21 : slots[i], x = rack + 6 + i * 65;
                 bool active = n == p.Weapon && p.Bag[n] > 0;
-                Tile(x, 637, 61, 64, active ? Gold : 0x58556a, 215);
-                Tile(x + 2, 639, 57, 60, active ? 0x483342 : Ink, 250);
-                Icon(n, x + 30, 669, 40);
-                if (p.Bag[n] == 0)
-                    Tile(x + 1, 638, 59, 62, Ink, 146);
-                Txt(((i + 1) % 10).ToString(), x + 6, 641, 14, Gold, false, true);
+                if (i > 0)
+                    Rect(x, 646, 1, 36, Seam);
+                if (active)
+                {
+                    Tile(x + 3, 639, 59, 51, 0x4a3728);
+                    Rect(x + 10, 688, 45, 2, Gold);
+                }
+                Txt(((i + 1) % 10).ToString(), x + 8, 641, 13, active ? Gold : Gray, false, true);
                 if (p.Bag[n] > 0)
-                    Txt(p.Bag[n].ToString(), x + 50, 681, 14, White, true, true);
+                {
+                    Icon(n, x + 32, 665, 34);
+                    Txt(p.Bag[n].ToString(), x + 53, 677, 13, White, true, true);
+                }
+                else
+                    Rect(x + 26, 665, 13, 1, Seam);
             }
             for (int i = 0; i < 6; i++)
             {

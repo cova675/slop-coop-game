@@ -173,5 +173,80 @@ for screen in bpy.data.screens:
             area.spaces.active.region_3d.view_location = (6.6, -7.5, .15)
 bpy.context.preferences.filepaths.save_version = 0
 
+# Animation takes on a visible controller. Blender's evaluated curves are
+# sampled into the game so the desktop build has no Blender dependency.
+scene = bpy.context.scene
+bpy.ops.object.empty_add(type="PLAIN_AXES")
+controller = bpy.context.object
+controller.name = "Explorer motion / preview root"
+for obj in bpy.data.collections["Explorer"].objects:
+    obj.parent = controller
+takes = {
+    "Idle": [(0, 0, 0), (.014, .018, -.012), (0, .029, -.021), (-.014, .014, -.01), (0, 0, 0)],
+    "Walk": [(0, 0, -.015), (.061, .082, .03), (0, .014, -.015), (-.061, .082, .03), (0, 0, -.015)],
+    "Sneak": [(0, .008, -.055), (.038, .034, .024), (0, .004, .041), (-.038, .026, .016), (0, .008, -.055)],
+    "Strike": [(0, 0, 0), (-.10, .15, -.20), (.025, .04, .13), (.13, -.15, .41), (.035, -.06, .16), (0, 0, 0)],
+    "Swim": [(0, 0, 0), (.051, .071, .05), (0, -.035, .024), (-.051, .071, .05), (0, 0, 0)],
+}
+baked = []
+for number, (name, keys) in enumerate(takes.items()):
+    start = 1 + number * 36
+    scene.timeline_markers.new(name, frame=start)
+    for index, (x, y, z) in enumerate(keys):
+        controller.location = (x, -z, y)
+        controller.keyframe_insert(data_path="location", frame=start + 30 * index / (len(keys) - 1), group=name)
+    samples = []
+    for frame in range(start, start + 31):
+        scene.frame_set(frame)
+        x, y, z = controller.location
+        samples.append("new(" + ", ".join(f"{value:.4f}f" for value in (x, z, -y)) + ")")
+    baked.append("        static readonly P[] " + name + "Motion = [\n            " + ",\n            ".join(
+        ", ".join(samples[i:i + 3]) for i in range(0, len(samples), 3)) + "\n        ];")
+scene.frame_end = 175
+scene.frame_set(1)
+
+tools = bpy.data.collections.new("Expedition equipment")
+scene.collection.children.link(tools)
+
+
+def profile_part(name, sections, position, color):
+    vertices = []
+    for height, center, width, depth in sections:
+        vertices.extend((center + dx * width, dy * depth, height) for dx, dy in
+                        ((1, 0), (0, 1), (-1, 0), (0, -1)))
+    faces = [(3, 2, 1, 0)]
+    for i in range(len(sections) - 1):
+        for j in range(4):
+            a = i * 4 + j
+            b = i * 4 + (j + 1) % 4
+            faces.append((a, b, b + 4, a + 4))
+    end = len(vertices) - 4
+    faces.append(tuple(range(end, end + 4)))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    obj = bpy.data.objects.new(name, mesh)
+    tools.objects.link(obj)
+    obj.location = position
+    mesh.materials.append(material(name, color))
+    triangles = bmesh.new()
+    triangles.from_mesh(mesh)
+    bmesh.ops.triangulate(triangles, faces=list(triangles.faces))
+    triangles.to_mesh(mesh)
+    triangles.free()
+    return obj
+
+
+ice = (.48, .68, .68)
+item_parts = [
+    profile_part("Harpoon / fluted head", [(-1, 0, .24, .38), (-.55, 0, .45, .72), (-.16, 0, 1, .53), (1, 0, .015, .02)], (0, 4, 1), ice),
+    profile_part("Axe / crescent wedge", [(-1, -.3, .46, .06), (-.5, .04, .82, .33), (.09, .11, .86, .65), (.55, -.11, .69, .62), (1, -.25, .48, .1)], (2, 4, 1), ice),
+    profile_part("Pick / tapered beak", [(-1, .24, .015, .025), (-.64, .19, .23, .27), (-.25, .10, .38, .44), (.6, -.05, .69, .68), (1, -.12, .53, .42)], (4, 4, 1), ice),
+    profile_part("Bow / recurved limb", [(-1, -.45, .13, .57), (-.54, -.20, .20, .72), (0, .16, .26, .62), (.57, .55, .19, .45), (1, .39, .07, .27)], (6, 4, 1), (.59, .31, .14)),
+    profile_part("Relic / inset blade", [(-1, 0, .53, .41), (-.63, -.14, .88, .66), (-.12, -.16, .63, .78), (.49, -.09, .86, .46), (1, .29, .016, .02)], (8, 4, 1), (.55, .52, .75)),
+    profile_part("Crystal / split prism", [(-1, -.09, .35, .39), (-.61, -.08, .73, .66), (.34, .12, .69, .56), (1, .27, .025, .025)], (10, 4, 1), (.31, .78, .65)),
+]
+(target / "motion-data.txt").write_text("\n".join(baked), encoding="ascii")
+(target / "item-meshes.txt").write_text("\n".join(map(encode, item_parts)), encoding="ascii")
+
 bpy.ops.wm.save_as_mainfile(filepath=str(target / "LostEdenParts.blend"))
 (target / "mesh-data.txt").write_text("\n".join(map(encode, parts)), encoding="ascii")
