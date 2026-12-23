@@ -178,11 +178,17 @@ class Eden
     {
         public V Pos; public int Id, Style; public float Ready; public bool Beaten;
         public int Noise;
-        float Phase => Noise % 87 + Id % 77;
-        public float Bend(float y) => (6 * Sin(y * .099f + Phase) + 2.3f * Cos(y * .185f + Phase)) * (Id == 2 ? .4f + .6f * Sat(Abs(y) / 12) : 1);
+        float Phase => PhaseAt(Noise, Id);
+        static float PhaseAt(int noise, int id) => noise % 87 + id % 77;
+        static float Bend(float y, float phase, int id) => (6 * Sin(y * .099f + phase) + 2.3f * Cos(y * .185f + phase)) * (id == 2 ? .4f + .6f * Sat(Abs(y) / 12) : 1);
+        public float Bend(float y) => Bend(y, Phase, Id);
         public V Spine(float y) => Pos + new V(Bend(ClampY(y)), y);
-        public V Mouth => Spine(23);
+        public V Mouth => MouthAt(Pos, Noise, Id);
+        public static V MouthAt(V pos, int noise, int id) => pos + new V(Bend(23, PhaseAt(noise, id), id), 23);
         public V Altar => Spine(-22);
+        public int OpenedChests;
+        public V Chest(int i) => Spine(i == 0 ? 9 : -14) + new V(i == 0 ? 2 : -3, 0);
+        public bool ChestOpened(int i) => (OpenedChests & (1 << i)) != 0;
         public float Field(V q)
         {
             V t = q - Pos;
@@ -446,8 +452,10 @@ class Eden
         public int Food = 14, Fort = 2, Rep, Threat;
         public List<Villager> People = [];
     }
+    enum Routine { Rest, Gather, Deliver, Patrol, Meet, Chase }
     class Villager
     {
+        public Routine Goal;
         public string Name = ""; public V Pos; public int Cargo, Age; public bool Elite, Trained; public bool Hunting, Moving; public int Hp = 60; public float Yaw, Wind, Cool, Rest, Motion, Phase, Recoil;
     }
     class Hut
@@ -747,7 +755,7 @@ class Eden
                 if (Near(v.Pos, 375))
                     continue;
                 Vaults.RemoveAt(i);
-                if (v.Ready > Time)
+                if (v.Ready > Time || v.OpenedChests != 0)
                     Deep.Add(v);
             }
             void Cavern(int id, V q)
@@ -773,6 +781,17 @@ class Eden
             return null;
         }
         public Vault? Shrine(V q) => Vaults.Find(v => v.Id != 2 && D(v.Altar, q) < 3.2f);
+        public V CaveMouth(Plot hole) => Vault.MouthAt(hole.Pos, Seed, hole.Id);
+        public (Vault Cave, int Index)? ChestNear(V pos)
+        {
+            var cave = Inside(pos);
+            if (cave == null || cave.Id == 2)
+                return null;
+            for (int i = 0; i < 2; i++)
+                if (D(pos, cave.Chest(i)) < 2.4f)
+                    return (cave, i);
+            return null;
+        }
         void VaultTick()
         {
             foreach (var v in Vaults)
@@ -1200,6 +1219,33 @@ class Eden
             }
             return true;
         }
+        V Destination(Site s, Villager n, int i)
+        {
+            float hour = (Hour + 24 + (i % 5 - 2) * .45f) % 24;
+            n.Goal = n.Cargo > 0 ? Routine.Deliver
+                : hour < 6 || hour >= 22 ? Routine.Rest
+                : i < 5 ? Routine.Patrol
+                : hour < 17 && s.Food < 24 ? Routine.Gather : Routine.Meet;
+            n.Hunting = n.Goal == Routine.Gather;
+            return n.Goal switch
+            {
+                Routine.Gather => Gather(s, i),
+                Routine.Deliver => s.Pos + Dir(i * 2.4f) * 2.8f,
+                Routine.Patrol => s.Pos + Dir(i * Tau / 5 + Floor(hour / 2) * Tau / 5) * 11,
+                Routine.Meet => s.Pos + Dir(i * 2.4f) * 3.8f,
+                _ => Post(s, i)
+            };
+        }
+        bool Detect(Player p, V observer, float yaw, float range)
+        {
+            V delta = p.Pos - observer;
+            float distance = delta.Length();
+            bool loud = p.Noise > 0 || p.Moving && !p.Duck || Hear && p.Talk > 0;
+            if (loud && distance < range * .68f)
+                return true;
+            float sight = p.Duck ? range * (p.Lamp ? .82f : Night ? .37f : .56f) / (1 + p.Skill[6] * .12f) : range;
+            return distance < sight && (distance < 3 || V.Dot(Unit(delta), Dir(yaw)) > .2f) && ClearPath(observer, p.Pos);
+        }
         void Patrol(float dt)
         {
             foreach (var s in Sites)
@@ -1210,7 +1256,8 @@ class Eden
                 Player? foe = null;
                 if (near && Enemy(s) && Mode > 0)
                 {
-                    foe = Party.Where(o => !o.Flying && o.Down <= 0 && o.Hp > 0 && D(s.Pos, o.Pos) < (s.Pursue > 0 ? 166 : o.Duck ? 26 : 49))
+                    foe = Party.Where(o => !o.Flying && o.Down <= 0 && o.Hp > 0 && D(s.Pos, o.Pos) < (s.Pursue > 0 ? 166 : 49)
+                            && (s.Pursue > 0 || !o.Duck || s.People.Take(5).Any(g => g.Rest <= 0 && Detect(o, g.Pos, g.Yaw, 38))))
                         .MinBy(o => D(o.Pos, s.Pos));
                     if (foe != null && (D(s.Pos, foe.Pos) < 49 || s.People.Take(5).Any(g => g.Rest <= 0 && D(g.Pos, foe.Pos) < 20)))
                     {
@@ -1253,7 +1300,9 @@ class Eden
                     n.Phase += dt * n.Motion * (n.Moving && foe != null && i < 5 ? 11.8f : 6.5f);
                     n.Cool -= dt;
                     bool chase = foe != null && i < 5;
-                    V aim = chase ? foe!.Pos : n.Hunting ? Gather(s, i) : home;
+                    V aim = chase ? foe!.Pos : Destination(s, n, i);
+                    if (chase)
+                        n.Goal = Routine.Chase;
                     if (chase && i > 0 && D(n.Pos, aim) > 5)
                     {
                         V heading = Unit(foe!.Drift);
@@ -1273,7 +1322,7 @@ class Eden
                     if (!chase)
                     {
                         var visitor = Party.FirstOrDefault(o => D(o.Pos, n.Pos) < 5 && !o.Flying);
-                        if (visitor != null)
+                        if (visitor != null && n.Goal == Routine.Meet)
                         {
                             facing = Unit(visitor.Pos - n.Pos);
                             d = 0;
@@ -2032,6 +2081,21 @@ class Eden
                         p.NextGoal = 2;
                     break;
                 case "interact":
+                    if (ChestNear(p.Pos) is { } chest)
+                    {
+                        if (chest.Cave.ChestOpened(chest.Index))
+                        {
+                            p.Tell("Сундук уже пуст");
+                            return;
+                        }
+                        chest.Cave.OpenedChests |= 1 << chest.Index;
+                        int stone = 6 + chest.Cave.Style * 2, herbs = 3 + chest.Index, crowns = 5 + chest.Index * 4;
+                        p.Bag[1] += stone;
+                        p.Bag[3] += herbs;
+                        p.Bag[8] += crowns;
+                        p.Tell($"Сундук • камень +{stone}, травы +{herbs}, кроны +{crowns}");
+                        return;
+                    }
                     if (Shrine(p.Pos) is Vault found)
                     {
                         OpenVault(p, found);
@@ -2310,13 +2374,13 @@ class Eden
                 p.Effort = 0;
                 return;
             }
-            p.Duck = c.Crouch;
+            p.Duck = c.Crouch && !p.Ride;
             p.Block = c.Block && p.St > 1;
             p.Guard = p.Block ? p.Guard + dt : 0;
             p.Hold = c.Charge ? Min(1, p.Hold + dt) : 0;
             V dir = Unit(c.Z * p.Face + c.X * Dir(p.Yaw + PI / 2));
             p.Moving = dir != V.Zero;
-            bool sprint = c.Sprint && p.St > 1 && p.Moving;
+            bool sprint = c.Sprint && !p.Duck && p.St > 1 && p.Moving;
             float speed = (p.Duck ? 2 : sprint ? 8 : p.Block ? 2.5f : 4.7f) + p.Skill[7] * .55f;
             int zone = Zone(p.Pos);
             bool sea = Land(p.Pos) < -.95f;
@@ -2429,7 +2493,8 @@ class Eden
                 return;
             if (m.Kind >= 8)
             {
-                Giant(m, p, dt, d);
+                if (m.Wind > 0 || !p.Duck || Detect(p, m.Pos, m.Yaw, m.Kind == 9 ? 64 : 28))
+                    Giant(m, p, dt, d);
                 return;
             }
             if (m.Kind >= 4)
@@ -2439,7 +2504,6 @@ class Eden
             }
             bool angry = m.Hp < m.MaxHp / 2;
             float range = m.Boss ? 32 : Night ? 28 : 16;
-            bool loud = p.Noise > 0 || p.Moving && !p.Duck || Hear && p.Talk > 0;
             if (m.Kind == 2)
             {
                 var heard = Party.Where(t => !t.Flying && t.Down <= 0 && D(t.Pos, m.Pos) < range && (t.Noise > 0 || t.Moving && !t.Duck || Hear && t.Talk > 0)).MinBy(t => D(t.Pos, m.Pos));
@@ -2449,7 +2513,7 @@ class Eden
                     m.Alert = 4;
                 }
             }
-            else if (d < range * (loud ? 1 : p.Duck ? .45f / (1 + p.Skill[6]) : .72f))
+            else if (Detect(p, m.Pos, m.Yaw, range))
             {
                 m.Target = m.Kind == 0 ? m.Pos + Unit(m.Pos - p.Pos) * 9 : p.Pos;
                 m.Alert = 3;
@@ -2539,11 +2603,9 @@ class Eden
                 for (int i = 0; i < s.People.Count; i++)
                 {
                     var n = s.People[i];
-                    V home = Post(s, i);
-                    if (n.Rest > 0)
+                    if (n.Rest > 0 || near && n.Goal == Routine.Chase)
                         continue;
-                    n.Hunting = !(Enemy(s) && i < 5) && !Night && n.Cargo == 0 && s.Food < 24;
-                    V aim = n.Hunting ? Gather(s, i) : home;
+                    V aim = Destination(s, n, i);
                     if (!near)
                         n.Pos = aim;
                     if (D(aim, n.Pos) < 1)
@@ -3340,7 +3402,8 @@ class Eden
                     Pos = h.Pos,
                     Style = (int)((uint)(h.Id + seed) % 3)
                 };
-                return Enumerable.Range(-22, 62).All(i => !v.Wall(v.Spine(i))) && v.Contains(v.Altar);
+                return Enumerable.Range(-22, 62).All(i => !v.Wall(v.Spine(i))) && v.Contains(v.Altar)
+                    && (h.Id == 2 || Enumerable.Range(0, 2).All(i => v.Contains(v.Chest(i)) && !v.Wall(v.Chest(i))));
             }), "walkable tunnels from mouth to altar");
 
 
@@ -3570,7 +3633,21 @@ class Eden
             Check(runner.Gear.Count == 18 && runner.Equipped.All(id => runner.Gear.Any(g => g.Id == id)), "gear limit preserves equipped items");
             var cave = realm.Vaults.First(v => v.Id == 1);
             Check(Enumerable.Range(-23, 50).All(y => !realm.Solid(cave.Spine(y))) && Enumerable.Range(1, 23).Any(i => realm.Solid(cave.Spine(-12) + new V(i, 0))), "cavern entrance and collision");
+            runner.Pos = cave.Chest(0);
+            int stoneBefore = runner.Bag[1];
+            realm.Action(runner, "interact", 0);
+            realm.Action(runner, "interact", 0);
+            Check(runner.Bag[1] == stoneBefore + 6 + cave.Style * 2 && cave.ChestOpened(0) && !cave.ChestOpened(1),
+                "dungeon chest grants resources once");
+            runner.Pos = cave.Chest(1);
+            realm.Action(runner, "interact", 0);
+            runner.Pos = Beach + new V(0, -17);
+            runner.Pos += new V(650, 0);
+            realm.Stream(true);
+            Check(realm.Deep.Any(v => v.Id == cave.Id) && !realm.Vaults.Any(v => v.Id == cave.Id), "looted chest survives cavern unloading");
             runner.Pos = cave.Altar;
+            realm.Stream(true);
+            Check(realm.Vaults.Contains(cave) && Read<Vault>(Pack(cave)).OpenedChests == 3, "dungeon chests retain both flags on reload");
             runner.God = true;
             realm.Tick(.05f);
             realm.Action(runner, "interact", 0);
@@ -4169,7 +4246,7 @@ void main(){
         }
         void Grass(V q)
         {
-            if (detail == 0 || D(q, me.Pos) > 25 || w.Land(q) < 2.3f || D(q, w.Arena(2)) < 17)
+            if (detail == 0 || D(q, me.Pos) > (detail == 1 ? 27 : 39) || w.Land(q) < .35f || w.Inside(q) != null || w.Solid(q) || D(q, w.Arena(2)) < 17)
                 return;
             NativeGrass(q, w.Zone(q));
         }
@@ -4343,13 +4420,24 @@ void main(){
                     DrawTriangle3D(a, c, d, Shade(col, q, tone + .03f + (d.Y - a.Y) * .08f));
                 }
             Water();
+            if (detail == 0 || w.Inside(me.Pos) != null)
+                return;
+            const int spacing = 4;
+            int radius = detail == 1 ? 7 : 10;
+            int gx = (int)Floor(me.Pos.X / spacing), gz = (int)Floor(me.Pos.Y / spacing);
+            for (int x = gx - radius; x <= gx + radius; x++)
+                for (int z = gz - radius; z <= gz + radius; z++)
+                {
+                    V q = new V(x + Rand(x, z, w.Seed), z + Rand(z, x, w.Seed + 1)) * spacing;
+                    if (Visible(q, 4))
+                        Grass(q);
+                }
         }
         void Tree(Node n)
         {
             V q = n.Pos;
             P a = Ground(q) - Up * .18f;
             float d = D(q, me.Pos);
-            Grass(q);
             if (w.Progress.TryGetValue(n.Id, out float amount))
             {
                 for (int i = 0; i < 8; i++)
@@ -5194,7 +5282,18 @@ void main(){
             if (n.Wind > 0)
                 DrawCircle3D(a + Up * .1f, 3.35f, P.UnitX, 90, C(0xff502c));
             if (dist < 9)
-                Labels.Add((q, 2.35f * size, alert ? n.Hp.ToString() : n.Name, w.Banner(s)));
+            {
+                string task = n.Goal switch
+                {
+                    Routine.Gather => "собирает припасы",
+                    Routine.Deliver => "несёт припасы",
+                    Routine.Patrol => "обходит лагерь",
+                    Routine.Meet => "у костра",
+                    Routine.Chase => "в погоне",
+                    _ => "отдыхает"
+                };
+                Labels.Add((q, 2.35f * size, alert ? $"{n.Name} • {n.Hp} • {task}" : n.Name + " • " + task, w.Banner(s)));
+            }
         }
 
         void Camp(Site s)
@@ -5279,6 +5378,21 @@ void main(){
 
             if (cave.Id == 2)
                 return;
+            if (Visible(cave.Mouth, 6) && w.Inside(me.Pos) == null)
+                Labels.Add((cave.Mouth, 3.2f, "Вход в пещеру", 0xbf96ff));
+            for (int i = 0; i < 2; i++)
+            {
+                V qChest = cave.Chest(i);
+                if (!Visible(qChest, 4))
+                    continue;
+                P chest = Ground(qChest);
+                bool opened = cave.ChestOpened(i);
+                Box(chest + Up * .25f, 1.05f, .5f, .73f, Shade(0x865331, qChest));
+                Box(chest + Up * (opened ? .81f : .55f) + (opened ? new P(0, 0, -.33f) : P.Zero),
+                    1.09f, opened ? .53f : .12f, opened ? .13f : .77f, Shade(0xc28849, qChest));
+                if (!opened)
+                    Box(chest + new P(0, .51f, .38f), .22f, .21f, .06f, C(Gold));
+            }
             P altar = Ground(cave.Altar);
             Rod(altar - Up * .34f, altar + Up * .48f, 1.79f, 1.48f, rock, 9);
             Rod(altar + Up * .48f, altar + Up * .63f, 1.47f, 1.47f, cave.Ready > w.Time ? rock : shine, 9);
@@ -5731,7 +5845,7 @@ void main(){
             Labels.Clear();
             time = (float)GetTime();
             forward = Dir(yaw);
-            range = (detail == 0 ? 66 : detail == 1 ? 93 : 122) * (w.Weather == 1 ? .56f : 1);
+            range = (detail == 0 ? 74 : detail == 1 ? 112 : 148) * (w.Weather == 1 ? .56f : 1);
             float daylight = Sat(.48f + 1.15f * Sin((w.Hour - 6) * PI / 12));
             light = .21f + .79f * daylight;
             if (w.Weather >= 2)
@@ -7391,6 +7505,19 @@ void main(){
                     bearing += 8;
                 Txt(new[] { "С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ" }[bearing], 640 + 51 * i, 28, 17, i == 0 ? Gold : Gray, true, true);
             }
+            if (p.Duck && !p.Flying && !p.Swim)
+                Txt("Скрытность • Ctrl", 22, 94, 17, Mint);
+            if (w.Round == 0 && w.Inside(p.Pos) == null)
+            {
+                var nearest = w.Hollows.Where(h => h.Id != 2).MinBy(h => V.DistanceSquared(w.CaveMouth(h), p.Pos));
+                if (nearest.Id != 0)
+                {
+                    V delta = w.CaveMouth(nearest) - p.Pos;
+                    int direction = ((int)Round(Atan2(delta.X, -delta.Y) * 4 / PI) + 8) % 8;
+                    Tile(678, 59, 219, 35, Ink, 216);
+                    Txt($"Пещера  {new[] { "С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ" }[direction]}  {(int)delta.Length()} м", 788, 68, 17, 0xbf96ff, true);
+                }
+            }
             int current = w.Zone(p.Pos);
             Tile(609, 59, 62, 43, Ink, 216);
             Icon(54 + current, 640, 80, 34);
@@ -7451,7 +7578,12 @@ void main(){
                     Icon(17, 43, 347, 25);
                     Txt("I    " + p.Gear.Count + "/18", 62, 337, 16, Gold);
                 }
-                if (w.Shrine(p.Pos) is Vault v)
+                if (w.ChestNear(p.Pos) is { } chest)
+                {
+                    Tile(448, 451, 384, 39, Ink);
+                    Txt(chest.Cave.ChestOpened(chest.Index) ? "Сундук пуст" : "E    Взять ресурсы из сундука", 640, 461, 18, Gold, true);
+                }
+                else if (w.Shrine(p.Pos) is Vault v)
                 {
                     Tile(448, 451, 384, 39, Ink);
                     Icon(16, 475, 471, 26);
@@ -7691,11 +7823,10 @@ void main(){
             }
             foreach (var hole in w.Hollows)
             {
-                V pin = Screen(hole.Pos);
-                if (zoom != 1 || D(hole.Pos, p.Pos) > 315)
-                    DrawCircleV(pin, zoom == 1 ? 5 : 2, C(0xbf96ff));
+                V pin = Screen(w.CaveMouth(hole));
+                DrawCircleV(pin, zoom == 1 ? 6 : 3, C(0xbf96ff));
                 if (D(pin, GetMousePosition()) < 6)
-                    tip = "Пещера";
+                    tip = "Пещера • вход с юга";
             }
             foreach (var plot in w.Atlas())
             {
