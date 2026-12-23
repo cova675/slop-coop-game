@@ -974,7 +974,7 @@ class Eden
             V next = m.Pos + to * dt * (dragon ? 7.2f : 3.65f);
             if (m.VaultId > 0 && D(next, m.Home) > 34)
                 return;
-            if (!Solid(next) && Land(next) > 0 && (!dragon || Inside(next) == null))
+            if (!Solid(next) && !BodyBlocked(m.Pos, next, mob: m) && Land(next) > 0 && (!dragon || Inside(next) == null))
                 m.Pos = next;
         }
 
@@ -1336,7 +1336,7 @@ class Eden
                         if (closing.Length() > 1.4f)
                         {
                             V lunge = n.Pos + Unit(closing) * Min(closing.Length() - 1.4f, dt * (n.Elite ? 9.8f : 8.1f));
-                            if (!Solid(lunge) && Land(lunge) > .05f)
+                            if (!Solid(lunge) && !BodyBlocked(n.Pos, lunge, resident: n) && Land(lunge) > .05f)
                             {
                                 n.Pos = lunge;
                                 n.Moving = true;
@@ -1381,16 +1381,17 @@ class Eden
                         continue;
                     float step = Min(d, dt * (chase ? (n.Elite ? 11.6f : 9.65f) : 1.75f));
                     V next = n.Pos + dir * step;
-                    if (Solid(next))
+                    bool Blocked(V q) => Solid(q) || BodyBlocked(n.Pos, q, resident: n);
+                    if (Blocked(next))
                     {
                         V side = new(-dir.Y, dir.X);
                         if (i % 2 == 0)
                             side = -side;
                         next = n.Pos + side * step;
-                        if (Solid(next))
+                        if (Blocked(next))
                             next = n.Pos - side * step;
                     }
-                    if (!Solid(next) && Land(next) > .05f)
+                    if (!Blocked(next) && Land(next) > .05f)
                     {
                         n.Pos = next;
                         n.Moving = true;
@@ -1465,7 +1466,7 @@ class Eden
             V dir = Unit(goal - m.Pos);
             m.Yaw = Atan2(dir.X, -dir.Y);
             V q = m.Pos + dir * dt * speed;
-            m.Running = speed > 0 && !Solid(q) && Land(q) > .05f;
+            m.Running = speed > 0 && !Solid(q) && !BodyBlocked(m.Pos, q, mob: m) && Land(q) > .05f;
             if (m.Running)
                 m.Pos = q;
         }
@@ -1740,6 +1741,76 @@ class Eden
         public Site? Town(Player p) => Sites.FirstOrDefault(s => D(s.Pos, p.Pos) < 23 || s.People.Any(n => n.Rest <= 0 && D(n.Pos, p.Pos) < 2.8f));
         public Hut? Close(Player p, int k, float radius = 3.5f) => Huts.FirstOrDefault(h => h.Type == k && D(p.Pos, h.Pos) < radius);
         public static V Remnant(V q, int j, int age) => q + Dir(j * Tau / 7 + age * .14f) * (14 + 3 * Sin(j + age));
+        const float PlayerRadius = .38f, ResidentRadius = .46f;
+        static (float Radius, float Height) BodySize(int kind) => kind switch
+        {
+            0 => (.46f, 1.15f),
+            2 or 3 => (.94f, 2.8f),
+            4 => (.22f, .52f),
+            5 => (.48f, .46f),
+            6 => (.44f, .8f),
+            7 => (.78f, 1.1f),
+            8 => (1.2f, 3.8f),
+            9 => (2.45f, 4.2f),
+            _ => (.48f, 1.85f)
+        };
+        static bool CrossesBody(V from, V motion, float motionSquared, V center, float radius)
+        {
+            V offset = from - center;
+            float approach = V.Dot(offset, motion);
+            // Разрешаем выйти из пересечения, если существа появились на одной точке.
+            if (approach >= 0)
+                return false;
+            V nearest = offset + motion * Math.Clamp(-approach / motionSquared, 0, 1);
+            return nearest.LengthSquared() < radius * radius;
+        }
+        public bool BodyBlocked(V from, V to, Player? player = null, Mob? mob = null, Villager? resident = null)
+        {
+            V motion = to - from;
+            float motionSquared = motion.LengthSquared();
+            if (motionSquared < 1e-8f || player?.Flying == true)
+                return false;
+            var (radius, height) = mob != null ? BodySize(mob.Kind) : (player != null ? PlayerRadius : ResidentRadius, 1.7f);
+            foreach (var other in Mobs)
+            {
+                if (other == mob || other.Hp <= 0)
+                    continue;
+                var (otherRadius, otherHeight) = BodySize(other.Kind);
+                if (CrossesBody(from, motion, motionSquared, other.Pos, radius + otherRadius)
+                    && (player == null || player.Y < otherHeight + Land(other.Pos) - Land(from)))
+                    return true;
+            }
+            foreach (var s in Sites)
+            {
+                if (V.DistanceSquared(s.Pos, from) > 200 * 200)
+                    continue;
+                foreach (var other in s.People)
+                    if (other != resident && other.Rest <= 0 && other.Hp > 0
+                        && CrossesBody(from, motion, motionSquared, other.Pos, radius + ResidentRadius)
+                        && (player == null || player.Y < 1.7f + Land(other.Pos) - Land(from)))
+                        return true;
+            }
+            if (player == null)
+                foreach (var other in Party)
+                    if (!other.Flying && other.Down <= 0 && other.Hp > 0
+                        && CrossesBody(from, motion, motionSquared, other.Pos, radius + PlayerRadius)
+                        && other.Y < height + Land(from) - Land(other.Pos))
+                        return true;
+            return false;
+        }
+        V SlidePastBodies(Player player, V to)
+        {
+            V from = player.Pos;
+            if (!BodyBlocked(from, to, player))
+                return to;
+            V alongX = new(to.X, from.Y), alongZ = new(from.X, to.Y);
+            if (Abs(to.X - from.X) < Abs(to.Y - from.Y))
+                (alongX, alongZ) = (alongZ, alongX);
+            foreach (V side in new[] { alongX, alongZ })
+                if (side != from && side.LengthSquared() < 8140f * 8140 && !Solid(side) && !BodyBlocked(from, side, player))
+                    return side;
+            return from;
+        }
         public bool Solid(V q)
         {
             foreach (var vault in Vaults)
@@ -2249,7 +2320,9 @@ class Eden
                 m.Target = p.Pos;
                 if (!m.Boss && m.Kind < 8)
                 {
-                    m.Pos += Unit(diff) * .45f;
+                    V pushed = m.Pos + Unit(diff) * .45f;
+                    if (!Solid(pushed) && !BodyBlocked(m.Pos, pushed, mob: m))
+                        m.Pos = pushed;
                     if (heavy)
                         m.Stun = .6f;
                 }
@@ -2422,7 +2495,8 @@ class Eden
                         }
                     }
                 }
-                if (!Solid(q))
+                q = SlidePastBodies(p, q);
+                if (q != p.Pos && !Solid(q))
                 {
                     float diff = Land(q) - Land(p.Pos);
                     if (diff > 1.3f && At(q) is Trace bridge && bridge.Bridge && Abs(q.Y - bridge.Pos.Y) < 2.1f)
@@ -2555,7 +2629,7 @@ class Eden
                         foreach (var o in Party.Where(o => D(o.Pos, m.Pos) < reach + 1 && !o.Immune && o.Evade <= 0 && !o.Block))
                         {
                             V drift = Unit(o.Pos - m.Pos) * .35f;
-                            for (int i = 0; i < 9 && !Solid(o.Pos + drift); i++)
+                            for (int i = 0; i < 9 && !Solid(o.Pos + drift) && !BodyBlocked(o.Pos, o.Pos + drift, o); i++)
                                 o.Pos += drift;
                         }
                     }
@@ -2581,7 +2655,10 @@ class Eden
             {
                 V q = m.Pos + dir * dt * (m.Alert <= 0 ? 1 : m.Kind == 0 ? 5.5f : angry ? 4.7f : 3.25f);
                 if (!Solid(q) && Land(q) > -1)
-                    m.Pos = q;
+                {
+                    if (!BodyBlocked(m.Pos, q, mob: m))
+                        m.Pos = q;
+                }
                 else if (m.Kind == 1 && m.Cool <= 0 && Huts.FirstOrDefault(h => h.Type == 1 && D(h.Pos, q) < 2) is Hut wall)
                 {
                     wall.Hp -= 15;
@@ -3372,6 +3449,25 @@ class Eden
                 throw new Exception(name);
             Console.WriteLine("OK " + name);
         }
+        var bodies = World.Create(714, 0);
+        V bodyPos = Beach + new V(0, -17);
+        var walker = new Player { Pos = bodyPos + new V(0, 1.3f), Cmd = new Input { Z = 1 } };
+        bodies.Party.Add(walker);
+        bodies.Spawn(8, bodyPos);
+        bodies.Tick(.05f);
+        Check(walker.Pos == bodyPos + new V(0, 1.3f), "player movement stops at creature");
+        var trollBody = bodies.Mobs.First(m => m.Kind == 8);
+        Check(bodies.BodyBlocked(bodyPos + new V(-3, 0), bodyPos + new V(3, 0), walker), "fast movement cannot pass through a creature");
+        Check(!bodies.BodyBlocked(bodyPos, bodyPos + V.UnitX, walker), "overlapping bodies can separate");
+        walker.Y = 5;
+        Check(!bodies.BodyBlocked(bodyPos + new V(-3, 0), bodyPos + new V(3, 0), walker), "airborne player can clear a creature");
+        walker.Y = 0;
+        bodies.Spawn(7, bodyPos + new V(3, 0));
+        var boarBody = bodies.Mobs.Last();
+        Check(bodies.BodyBlocked(boarBody.Pos, bodyPos, mob: boarBody), "creatures collide with one another");
+        trollBody.Hp = 0;
+        Check(!bodies.BodyBlocked(boarBody.Pos, bodyPos, mob: boarBody), "defeated creatures stop blocking movement");
+
         for (int rank = 0; rank < 4; rank++)
             for (int i = 0; i < Craft.Length; i++)
             {
