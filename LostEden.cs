@@ -260,7 +260,8 @@ class Eden
         }
         public int Blade => Weapon != 0 ? 0 : Wears(1) ? 1 : Wears(2) ? 2 : 0;
         public bool Wears(int id) => Gear.Any(g => g.Unique == id && Equipped[g.Slot] == g.Id);
-        public float Mitigation => (Hp < .4f * MaxHp && Wears(4) ? .65f : 1) * (Bag[13] > 0 ? .65f : 1) * Max(.35f, 1 - Bonus(1) * .01f);
+        public float Mitigation => Max(.48f, (Hp < .4f * MaxHp && Wears(4) ? .76f : 1)
+            * (Bag[13] > 0 ? .77f : 1) * Max(.65f, 1 - Bonus(1) * .008f));
         public void Sound(int id)
         {
             AudioId++;
@@ -281,7 +282,7 @@ class Eden
             }
             if (unique != 0)
                 g.Roll[main] += 8;
-            if (Gear.Count >= 18)
+            if (Gear.Count >= GearLimit)
             {
                 var worst = Gear.Where(t => Equipped[t.Slot] != t.Id && t.Unique == 0).MinBy(t => t.Grade * 100 + t.Rank + t.Tune * 5)!;
                 if (worst == null || unique == 0 && (worst.Grade > grade || worst.Grade == grade && worst.Rank + worst.Tune >= g.Rank))
@@ -367,8 +368,29 @@ class Eden
         public string Name = "", Msg = "";
         public int Hue, Hat, Level = 1, Xp, Points, Perks, Weapon, Sharp, Rep, Quest = -1, Need, Amount, Pose;
         public int[] Bag = new int[Items.Length], Stat = new int[8], Skill = new int[8];
+        public const int GearLimit = 12;
+        public static int StackLimit(int item) => item switch
+        {
+            0 or 1 => 16,
+            2 or 3 => 10,
+            4 or 5 or 6 or 7 or 18 => 6,
+            12 => 18,
+            8 or 16 or 17 => int.MaxValue,
+            _ => 1
+        };
+        public int Room(int item) => Math.Max(0, StackLimit(item) - Bag[item]);
+        public int Store(int item, int amount)
+        {
+            int accepted = Math.Min(amount, Room(item));
+            Bag[item] += accepted;
+            return accepted;
+        }
+        public float StrikeWind;
+        [JsonIgnore] public int PendingWeapon, PendingBlade;
+        [JsonIgnore] public bool PendingHeavy;
+        [JsonIgnore] public float PendingCharge;
         public V Pos = Beach, Home = Beach, Mark;
-        public float Hp = 100, Food = 90, Water = 90, St = 100, Cold, Wet, Bleed, Down, Yaw, Pitch, Y, Vy, Wait, Evade, Anim, Swing, Show, Guard, Hold, Talk, Buff, Flash, Noise, Walk;
+        public float Hp = 100, Food = 90, Water = 90, St = 85, Cold, Wet, Bleed, Down, Yaw, Pitch, Y, Vy, Wait, Evade, Anim, Swing, Show, Guard, Hold, Talk, Buff, Flash, Noise, Walk;
         public bool Lamp, Block, Duck, Moving, Ride, Radio;
         public float Battery = 120;
         public bool Swim, Raft, Flying;
@@ -380,7 +402,8 @@ class Eden
         [JsonIgnore] public float LastInput;
         [JsonIgnore] public Input Cmd = new();
         public float MaxHp => 100 + Stat[2] * 12 + Bonus(4);
-        public float MaxSt => 100 + Stat[3] * 10;
+        public float MaxSt => 85 + Stat[3] * 6;
+        public bool GuardAgainst(V from) => Block && St >= 8 && V.Dot(Face, Unit(from - Pos)) >= .5f;
         public V Face => Dir(Yaw);
         public void Tell(string s)
         {
@@ -817,7 +840,7 @@ class Eden
                 p.Tell("Победите хранителя пещеры");
                 return;
             }
-            if (Party.Any(o => o.Down <= 0 && v.Contains(o.Pos) && o.Gear.Count >= 18 && !o.Gear.Any(g => g.Unique == 0 && o.Equipped[g.Slot] != g.Id)))
+            if (Party.Any(o => o.Down <= 0 && v.Contains(o.Pos) && o.Gear.Count >= Player.GearLimit && !o.Gear.Any(g => g.Unique == 0 && o.Equipped[g.Slot] != g.Id)))
             {
                 p.Tell("Освободите место для реликвии в группе • I");
                 return;
@@ -939,17 +962,19 @@ class Eden
                         bool inZone = dragon ? diff.Length() < 22 && (diff.Length() < 3 || V.Dot(Unit(diff), Dir(m.Yaw)) > .913f) : diff.Length() < 5.4f;
                         if (!inZone)
                             continue;
-                        if (o.Block && o.Guard < .26f)
+                        bool covered = !dragon && o.GuardAgainst(m.Pos);
+                        if (covered && o.Guard < .16f)
                         {
-                            m.Stun = 1.5f;
+                            o.St -= 8;
+                            m.Stun = 1.2f;
                             o.Sound(3);
                             continue;
                         }
-                        o.Hp -= (dragon ? o.Wears(3) ? 13.65f : 39 : 31) * (.45f + .275f * Mode) * o.Mitigation * (o.Block ? .36f : 1);
+                        o.Hp -= (dragon ? o.Wears(3) ? 13.65f : 39 : 31) * (.45f + .275f * Mode) * o.Mitigation * (covered ? .47f : 1);
                         o.Flash = .32f;
                         o.Sound(dragon ? 8 : 7);
-                        if (o.Block)
-                            o.St = Max(0, o.St - 23);
+                        if (covered)
+                            o.St = Max(0, o.St - 25);
                         if (o.Hp <= 0)
                         {
                             o.Hp = 0;
@@ -994,6 +1019,26 @@ class Eden
         public float Duration(Node n) => Tool(n) == 10 ? 3.2f : 4.2f;
 
         // Хост начисляет добычу один раз. Несколько игроков продвигают общий таймер.
+        void Loot(Player p, int item, int amount)
+        {
+            int excess = amount - p.Store(item, amount);
+            if (excess <= 0)
+                return;
+            var pile = Drops.FirstOrDefault(d => d.Xp == 0 && D(d.Pos, p.Pos) < 1.5f);
+            if (pile == null)
+            {
+                pile = new Drop { Pos = p.Pos };
+                Drops.Add(pile);
+            }
+            pile.Bag[item] += excess;
+        }
+        bool HasRoom(Player p, int item, int amount)
+        {
+            if (p.Room(item) >= amount)
+                return true;
+            p.Tell("Нет места • " + Items[item]);
+            return false;
+        }
         void Work(Player p, float dt)
         {
             p.Job = 0;
@@ -1026,11 +1071,11 @@ class Eden
             if (tool == 10)
                 FallingTrees.Add(new(target.Pos, p.Face, Time, TreeHeight(target)));
             int amount = tool == 10 ? (Zone(target.Pos) == 2 ? 8 : 6) : (Zone(target.Pos) is 3 or 4 ? 7 : 5);
-            p.Bag[target.Type] += amount;
+            Loot(p, target.Type, amount);
             bool fruit = tool == 10 && Species(target) == 2;
             if (fruit)
             {
-                p.Bag[2] += 3;
+                Loot(p, 2, 3);
                 p.Gain(3);
             }
             foreach (var o in Party.Where(o => o.Job == target.Id))
@@ -1193,7 +1238,7 @@ class Eden
             camp.Pursue = 24;
             bool covered = hit.Elite && camp.People.Skip(1).Take(4).Count(g => g.Rest <= 0 && D(hit.Pos, g.Pos) < 12) >= 2;
             bool flank = Party.Any(o => o != p && !o.Flying && o.Down <= 0 && D(o.Pos, hit.Pos) < 18);
-            int strike = p.Damage((heavy ? 2 : 1) * ((p.Blade > 0 ? 33 : p.Weapon == 0 ? 12 : 24) + p.Stat[0] * 2 + p.Sharp * 4));
+            int strike = p.Damage((int)AttackPower(p, heavy));
             if (covered && !flank)
             {
                 strike = Math.Max(1, strike / 4);
@@ -1349,20 +1394,22 @@ class Eden
                             var o = foe!;
                             if (D(o.Pos, n.Pos) > 3.35f || o.Immune || o.Evade > 0 || !ClearPath(n.Pos, o.Pos))
                                 continue;
-                            if (o.Block && o.Guard < .26f)
+                            bool covered = o.GuardAgainst(n.Pos);
+                            if (covered && o.Guard < .16f)
                             {
-                                n.Cool = 3;
+                                o.St -= 8;
+                                n.Cool = 2.5f;
                                 continue;
                             }
-                            o.Hp -= (n.Elite ? 46 : 24) * (.45f + .275f * Mode) * o.Mitigation * (o.Block ? .3f : 1);
-                            if (!o.Block)
+                            o.Hp -= (n.Elite ? 46 : 24) * (.45f + .275f * Mode) * o.Mitigation * (covered ? .48f : 1);
+                            if (!covered)
                             {
                                 o.Hobbled = 1.65f;
                                 o.St = Max(0, o.St - 15);
                             }
                             o.Flash = .23f;
-                            if (o.Block)
-                                o.St = Max(0, o.St - 12);
+                            if (covered)
+                                o.St = Max(0, o.St - 16);
                             if (o.Hp <= 0)
                             {
                                 o.Hp = 0;
@@ -1433,11 +1480,17 @@ class Eden
                         m.Cool = 2;
                         if (d < 2.6f && !p.Immune && p.Evade <= 0 && ClearPath(m.Pos, p.Pos))
                         {
-                            if (p.Block && p.Guard < .26f)
-                                m.Stun = 1.5f;
+                            bool covered = p.GuardAgainst(m.Pos);
+                            if (covered && p.Guard < .16f)
+                            {
+                                p.St -= 8;
+                                m.Stun = 1.2f;
+                            }
                             else
                             {
-                                p.Hp -= 13 * (p.Block ? .25f : 1) * p.Mitigation;
+                                if (covered)
+                                    p.St = Max(0, p.St - 13);
+                                p.Hp -= 13 * (covered ? .45f : 1) * p.Mitigation;
                                 p.Flash = .23f;
                             }
                         }
@@ -1900,10 +1953,11 @@ class Eden
                 case "roll":
                     if (p.Swim || p.Raft)
                         break;
-                    if (p.St >= 20 && p.Evade <= 0)
+                    if (p.St >= 23 && p.Evade <= 0)
                     {
-                        p.Evade = .34f;
-                        p.St -= 20;
+                        p.StrikeWind = 0;
+                        p.Evade = .28f;
+                        p.St -= 23;
                     }
                     break;
                 case "lamp":
@@ -1976,8 +2030,13 @@ class Eden
                 case "give":
                     if (n >= 0 && n < b.Length && b[n] > 0 && Party.Where(o => o != p && D(o.Pos, p.Pos) < 4).MinBy(o => D(o.Pos, p.Pos)) is Player friend)
                     {
+                        if (!HasRoom(friend, n, 1))
+                        {
+                            p.Tell("Рюкзак товарища заполнен • " + Items[n]);
+                            break;
+                        }
                         b[n]--;
-                        friend.Bag[n]++;
+                        friend.Store(n, 1);
                         friend.Tell(p.Name + " передаёт • " + Items[n]);
                         p.Tell("Передано • " + friend.Name);
                         if (p.Weapon == n && b[n] == 0)
@@ -2041,6 +2100,14 @@ class Eden
                         p.Tell("Выберите свободное место на суше");
                         break;
                     }
+                    int output = r.Count;
+                    if (a == "make")
+                    {
+                        if (!HasRoom(p, r.Product, output))
+                            break;
+                        if (r.Product == 12)
+                            output = (int)Math.Min(p.Room(12), output + p.Stat[4] * 2L);
+                    }
                     b[0] -= wood;
                     b[1] -= r.Stone;
                     b[3] -= r.Herb;
@@ -2054,7 +2121,7 @@ class Eden
                             Timer = n == 0 ? 200 : 0
                         });
                     else
-                        b[r.Product] += r.Count + (r.Product == 12 ? p.Stat[4] * 2 : 0);
+                        p.Store(r.Product, output);
                     p.Gain(12);
                     p.Sound(3);
                     if (a == "make" && r.Product is 9 or 10 or 11 or 13 or 21)
@@ -2089,9 +2156,11 @@ class Eden
                         break;
                     if (n == 0 && b[8] >= Price(p, s) && s.Food > 0)
                     {
+                        if (!HasRoom(p, 5, 1))
+                            break;
                         b[8] -= Price(p, s);
                         s.Food--;
-                        b[5]++;
+                        p.Store(5, 1);
                     }
                     else if (n == 1 && b[4] > 0)
                     {
@@ -2128,8 +2197,10 @@ class Eden
                     }
                     else if (n == 5 && b[8] >= 2)
                     {
+                        if (!HasRoom(p, 6, 3))
+                            break;
                         b[8] -= 2;
-                        b[6] += 3;
+                        p.Store(6, 3);
                     }
                     else
                     {
@@ -2159,10 +2230,12 @@ class Eden
                             p.Tell("Сундук уже пуст");
                             return;
                         }
-                        chest.Cave.OpenedChests |= 1 << chest.Index;
                         int stone = 6 + chest.Cave.Style * 2, herbs = 3 + chest.Index, crowns = 5 + chest.Index * 4;
-                        p.Bag[1] += stone;
-                        p.Bag[3] += herbs;
+                        if (!HasRoom(p, 1, stone) || !HasRoom(p, 3, herbs))
+                            return;
+                        chest.Cave.OpenedChests |= 1 << chest.Index;
+                        p.Store(1, stone);
+                        p.Store(3, herbs);
                         p.Bag[8] += crowns;
                         p.Tell($"Сундук • камень +{stone}, травы +{herbs}, кроны +{crowns}");
                         return;
@@ -2186,10 +2259,16 @@ class Eden
                     if (drop != null)
                     {
                         for (int i = 0; i < b.Length; i++)
-                            b[i] += drop.Bag[i];
+                            drop.Bag[i] -= p.Store(i, drop.Bag[i]);
                         p.Gain(drop.Xp);
-                        Drops.Remove(drop);
-                        p.Tell("Рюкзак возвращён");
+                        drop.Xp = 0;
+                        if (drop.Bag.All(count => count == 0))
+                        {
+                            Drops.Remove(drop);
+                            p.Tell("Рюкзак возвращён");
+                        }
+                        else
+                            p.Tell("Часть припасов осталась • рюкзак заполнен");
                         return;
                     }
                     if (Nearby(p) is Node node)
@@ -2203,11 +2282,13 @@ class Eden
                                 p.Tell("Смотрите на объект и удерживайте E");
                             return;
                         }
+                        if (!HasRoom(p, node.Type, 1))
+                            return;
                         Cut[node.Id] = Time + 360;
                         int amount = (node.Type == 0 ? 2 : 1) + (Random.Shared.Next(100) < 10 + p.Stat[7] * 3 ? 1 : 0);
                         if (Zone(node.Pos) == 6 && node.Type is 2 or 3)
                             amount++;
-                        b[node.Type] += amount;
+                        amount = p.Store(node.Type, amount);
                         p.Tell(Items[node.Type] + "  +" + amount);
                         p.Noise = 1;
                         p.Gain(6);
@@ -2217,14 +2298,18 @@ class Eden
                     }
                     if (Close(p, 5) != null)
                     {
-                        b[6]++;
+                        if (!HasRoom(p, 6, 1))
+                            return;
+                        p.Store(6, 1);
                         p.Tell("Вода +1");
                         return;
                     }
                     if (Close(p, 4) is Hut farm && farm.Timer > 45)
                     {
+                        if (!HasRoom(p, 2, 5))
+                            return;
                         farm.Timer = 0;
-                        b[2] += 5;
+                        p.Store(2, 5);
                         p.Tell("Урожай +5");
                         return;
                     }
@@ -2243,7 +2328,9 @@ class Eden
                     }
                     if (Land(p.Pos) < .65f && b[14] > 0 && p.Wait <= 0)
                     {
-                        b[4]++;
+                        if (!HasRoom(p, 4, 1))
+                            return;
+                        p.Store(4, 1);
                         p.Wait = 4;
                         p.Tell("Улов • мясо +1");
                         p.Gain(9);
@@ -2255,29 +2342,67 @@ class Eden
         }
         void Strike(Player p, bool heavy)
         {
-            float cost = heavy ? 23 : 10;
-            if (p.Wait > 0 || p.St < cost)
+            float cost = heavy ? 32 : 16;
+            if (p.Wait > 0 || p.StrikeWind > 0 || p.Evade > 0 || p.Block || p.Flying || p.Swim || p.Raft)
                 return;
+            if (p.St < cost)
+            {
+                p.Tell("Не хватает сил для удара");
+                return;
+            }
             bool bow = p.Weapon == 11;
             if (bow && p.Bag[12] == 0)
             {
                 p.Tell("Нужны стрелы");
                 return;
             }
+            p.PendingHeavy = heavy;
+            p.PendingCharge = Sat(p.Hold);
+            p.PendingWeapon = p.Weapon;
+            p.PendingBlade = p.Blade;
+            p.StrikeWind = heavy ? .39f : bow ? .23f : .17f;
+            p.Noise = .8f;
+            p.St -= cost;
+            p.Wait = p.StrikeWind + Max(.26f, (heavy ? .58f : bow ? .48f : .37f) - p.Stat[1] * .015f)
+                / (1 + Min(.32f, p.Bonus(3) * .01f));
+        }
+        public void AdvanceStrike(Player p, float dt)
+        {
+            if (p.StrikeWind <= 0)
+                return;
+            bool cancelled = p.Down > 0 || p.Hp <= 0 || p.Flying || p.Swim || p.Raft || p.Flash > 0
+                || p.Weapon != p.PendingWeapon || p.Blade != p.PendingBlade;
+            p.StrikeWind = cancelled ? 0 : Max(0, p.StrikeWind - dt);
+            if (!cancelled && p.StrikeWind == 0)
+                ResolveStrike(p, p.PendingHeavy);
+        }
+        static float AttackPower(Player p, bool heavy)
+        {
+            float power = (p.Weapon switch
+            {
+                9 or 10 or 21 => 20,
+                11 => 20 + p.Skill[1] * 4,
+                _ => p.Blade > 0 ? 26 : 10
+            }) + p.Stat[0] * 1.5f + p.Sharp * 2;
+            return heavy ? power * (1.55f + Min(.35f, p.Skill[0] * .08f) + p.PendingCharge * .32f) : power;
+        }
+        void ResolveStrike(Player p, bool heavy)
+        {
+            bool bow = p.Weapon == 11;
+            if (bow && p.Bag[12] <= 0)
+                return;
             if (bow)
                 p.Bag[12]--;
             p.Noise = 1;
-            p.St -= cost;
             p.Swing = .32f;
-            p.Wait = Max(.23f, (heavy ? .9f : bow ? .72f : .48f) - p.Stat[1] * .023f) / (1 + Min(.65f, p.Bonus(3) * .01f));
-            float reach = bow ? 36 + p.Stat[5] * 4 : p.Weapon == 9 ? 3.9f : p.Blade > 0 ? 3.32f : 2.7f;
+            float reach = bow ? 36 + p.Stat[5] * 4 : p.Weapon == 9 ? 3.3f : p.Blade > 0 ? 2.8f : 2.35f;
             float nearest = reach + 2;
             if (Sites.Any(t => D(t.Pos, p.Pos) < reach + 180))
             {
                 foreach (var mob in Mobs)
                 {
                     float gap = D(mob.Pos, p.Pos);
-                    if (gap < nearest && V.Dot(Unit(mob.Pos - p.Pos), p.Face) >= (bow ? .986f : .55f) && ClearPath(p.Pos, mob.Pos))
+                    if (mob.Hp > 0 && gap < nearest && V.Dot(Unit(mob.Pos - p.Pos), p.Face) >= (bow ? .986f : .55f) && ClearPath(p.Pos, mob.Pos))
                         nearest = gap;
                 }
                 if (HitResident(p, reach, bow, heavy, nearest))
@@ -2287,29 +2412,17 @@ class Eden
             {
                 V diff = m.Pos - p.Pos;
                 float d = diff.Length();
-                if (d > reach + (m.Kind >= 8 ? 1.5f : m.Boss ? 1 : 0) || V.Dot(Unit(diff), p.Face) < (bow ? .986f : .55f))
+                if (m.Hp <= 0 || d > reach + (m.Kind >= 8 ? 1.5f : m.Boss ? 1 : 0) || V.Dot(Unit(diff), p.Face) < (bow ? .986f : .55f))
                     continue;
                 if (bow && Abs(Land(p.Pos) + 1.55f + Tan(p.Pitch) * d - Land(m.Pos) - (m.Kind >= 8 ? 2.45f : m.Boss ? 2 : 1)) > (m.Kind >= 8 ? 2.8f : m.Boss ? 2.2f : 1.35f))
                     continue;
-                bool blocked = false;
-                for (float i = .5f; i < d; i += .5f)
-                    if (Solid(p.Pos + Unit(diff) * i))
-                        blocked = true;
-                if (blocked)
+                if (!ClearPath(p.Pos, m.Pos))
                     continue;
-                float power = (p.Weapon switch
-                {
-                    9 => 20,
-                    10 => 26,
-                    11 => 24 + p.Skill[1] * 7,
-                    _ => p.Blade > 0 ? 33 : 12
-                }) + p.Stat[0] * 2 + p.Sharp * 4;
-                if (heavy)
-                    power *= 1.6f + p.Skill[0] * .25f + Min(1, p.Hold) * .65f;
-                if (m.Stun > 0 || p.Y > .4f || V.Dot(Dir(m.Yaw), Unit(diff)) > .7f)
-                    power *= 1.45f;
+                float power = AttackPower(p, heavy);
+                if (m.Stun > 0 || p.Duck && m.Alert <= 0 && V.Dot(Dir(m.Yaw), Unit(diff)) > .7f)
+                    power *= 1.3f;
                 if (p.Buff > 0)
-                    power *= 1.35f;
+                    power *= 1.2f;
                 bool hunt = m.Kind == 0 || m.Kind is >= 4 and <= 7;
                 V location = m.Pos;
                 power = p.Damage((int)power);
@@ -2333,7 +2446,7 @@ class Eden
                 {
                     Mobs.Remove(m);
                     Award(p, m);
-                    p.Bag[4] += m.Kind == 7 ? 4 : m.Kind == 4 ? 1 : 2;
+                    Loot(p, 4, m.Kind == 7 ? 4 : m.Kind == 4 ? 1 : 2);
                     p.Bag[8] += 2;
                     p.Gain(m.Boss ? 240 : 35);
                     if (m.Boss)
@@ -2347,8 +2460,9 @@ class Eden
                         Log("Пал " + Beasts[m.Kind] + ". Получена часть маяка.");
                     }
                 }
-                break;
+                return;
             }
+            p.Tell(bow ? "Стрела прошла мимо" : "Промах");
         }
         void Respawn(Player p)
         {
@@ -2371,7 +2485,8 @@ class Eden
             p.Job = 0;
             p.Swim = p.Raft = false;
             p.Drift = V.Zero;
-            p.Down = p.Bleed = p.Cold = p.Y = p.Vy = 0;
+            p.Down = p.Bleed = p.Cold = p.Y = p.Vy = p.StrikeWind = 0;
+            p.St = p.MaxSt * .7f;
             p.Weapon = 0;
             p.Hp = p.MaxHp;
             p.Food = p.Water = 75;
@@ -2403,7 +2518,7 @@ class Eden
                 p.Pos = Clear(candidate) ? candidate : Beach;
             }
             p.Shore = p.Pos;
-            p.Y = p.Vy = p.Hunt = p.Evade = 0;
+            p.Y = p.Vy = p.Hunt = p.Evade = p.StrikeWind = 0;
             p.Drift = V.Zero;
             p.Flying = p.Raft = p.Swim = p.Duck = p.Ride = false;
         }
@@ -2448,13 +2563,15 @@ class Eden
                 return;
             }
             p.Duck = c.Crouch && !p.Ride;
-            p.Block = c.Block && p.St > 1;
+            p.Block = c.Block && p.St >= 8 && p.StrikeWind <= 0 && p.Evade <= 0 && p.Wait <= .12f;
             p.Guard = p.Block ? p.Guard + dt : 0;
             p.Hold = c.Charge ? Min(1, p.Hold + dt) : 0;
             V dir = Unit(c.Z * p.Face + c.X * Dir(p.Yaw + PI / 2));
             p.Moving = dir != V.Zero;
-            bool sprint = c.Sprint && !p.Duck && p.St > 1 && p.Moving;
+            bool sprint = c.Sprint && !p.Block && p.StrikeWind <= 0 && !p.Duck && p.St > 1 && p.Moving;
             float speed = (p.Duck ? 2 : sprint ? 8 : p.Block ? 2.5f : 4.7f) + p.Skill[7] * .55f;
+            if (p.StrikeWind > 0)
+                speed *= .58f;
             int zone = Zone(p.Pos);
             bool sea = Land(p.Pos) < -.95f;
             if (sea)
@@ -2521,7 +2638,7 @@ class Eden
             if (p.Bite > 0)
                 return;
             Work(p, dt);
-            p.St = Math.Clamp(p.St + dt * (p.Job != 0 ? 0 : sprint ? -14 : p.Wait > 0 || p.Block ? 0 : 19), 0, p.MaxSt);
+            p.St = Math.Clamp(p.St + dt * (p.Job != 0 ? 0 : sprint ? -17 : p.Block ? -5 : p.Wait > 0 ? 0 : 14), 0, p.MaxSt);
             bool fire = Close(p, 0, 5)?.Timer > 0, safe = Close(p, 2, 3) != null;
             float scale = Mode == 0 ? .25f : .6f + Mode * .2f;
             p.Food = Max(0, p.Food - dt * scale * (sprint ? .22f : .11f));
@@ -2605,19 +2722,22 @@ class Eden
                 if (m.Wind <= 0)
                 {
                     foreach (var o in Party)
-                        if (D(o.Pos, m.Pos) < reach && o.Down <= 0 && !o.Immune && o.Evade <= 0)
+                        if (D(o.Pos, m.Pos) < reach && o.Down <= 0 && !o.Immune && o.Evade <= 0
+                            && V.Dot(Dir(m.Yaw), Unit(o.Pos - m.Pos)) >= .25f && ClearPath(m.Pos, o.Pos))
                         {
-                            if (o.Block && o.Guard < .26f)
+                            bool covered = o.GuardAgainst(m.Pos);
+                            if (covered && o.Guard < .16f)
                             {
-                                m.Stun = 1.6f;
+                                o.St -= 8;
+                                m.Stun = 1.3f;
                                 o.Tell("Парирование! Контратакуйте");
                                 continue;
                             }
                             float damage = (m.Boss ? 25 : 12) * (.45f + .275f * Mode) * o.Mitigation;
-                            if (o.Block)
+                            if (covered)
                             {
-                                damage *= .4f / (1 + o.Skill[2]);
-                                o.St = Max(0, o.St - 15);
+                                damage *= .52f / (1 + o.Skill[2] * .10f);
+                                o.St = Max(0, o.St - 17);
                             }
                             else if (Random.Shared.Next(6) == 0)
                                 o.Bleed = 9;
@@ -2626,7 +2746,7 @@ class Eden
                         }
                     if (m.Kind == 3)
                     {
-                        foreach (var o in Party.Where(o => D(o.Pos, m.Pos) < reach + 1 && !o.Immune && o.Evade <= 0 && !o.Block))
+                        foreach (var o in Party.Where(o => D(o.Pos, m.Pos) < reach + 1 && !o.Immune && o.Evade <= 0 && !o.GuardAgainst(m.Pos)))
                         {
                             V drift = Unit(o.Pos - m.Pos) * .35f;
                             for (int i = 0; i < 9 && !Solid(o.Pos + drift) && !BodyBlocked(o.Pos, o.Pos + drift, o); i++)
@@ -2727,7 +2847,10 @@ class Eden
                 Adventures(adventurer, dt);
             FallingTrees.RemoveAll(f => Time - f.At > 1.3f);
             foreach (var p in Party)
+            {
                 Move(p, dt);
+                AdvanceStrike(p, dt);
+            }
             if (Progress.Count > 0)
                 foreach (int id in Progress.Keys.ToArray())
                     if (!Party.Any(o => o.Job == id))
@@ -3449,6 +3572,32 @@ class Eden
                 throw new Exception(name);
             Console.WriteLine("OK " + name);
         }
+        static void TestStrike(World world, Player player, bool heavy = false)
+        {
+            world.Action(player, heavy ? "heavy" : "hit", 0);
+            world.AdvanceStrike(player, 1);
+        }
+
+        var sparring = World.Create(714, 0);
+        V stage = Beach + new V(0, -17);
+        var fighter = new Player { Pos = stage, Block = true };
+        Check(fighter.GuardAgainst(stage - V.UnitY) && !fighter.GuardAgainst(stage + V.UnitY), "guard covers the front only");
+        fighter.Block = false;
+        sparring.Party.Add(fighter);
+        sparring.Spawn(4, stage - V.UnitY * 2);
+        var target = sparring.Mobs.Last();
+        sparring.Action(fighter, "hit", 0);
+        Check(target.Hp == target.MaxHp && fighter.StrikeWind > 0, "damage waits for the windup");
+        target.Pos += V.UnitY * -5;
+        sparring.AdvanceStrike(fighter, .2f);
+        Check(target.Hp == target.MaxHp, "stepping out of reach avoids the strike");
+        fighter.Bag[0] = 15;
+        Check(fighter.Store(0, 4) == 1 && fighter.Bag[0] == 16, "resource stacks respect backpack capacity");
+        sparring.Drops.Add(new Drop { Pos = stage });
+        sparring.Drops[0].Bag[0] = 3;
+        sparring.Action(fighter, "interact", 0);
+        Check(sparring.Drops[0].Bag[0] == 3 && fighter.Bag[0] == 16, "full backpacks leave loot on the ground");
+
         var bodies = World.Create(714, 0);
         V bodyPos = Beach + new V(0, -17);
         var walker = new Player { Pos = bodyPos + new V(0, 1.3f), Cmd = new Input { Z = 1 } };
@@ -3565,7 +3714,7 @@ class Eden
             user.Cmd = new();
             user.Pos = trackers.Pos;
             sim.Spawn(4, user.Pos + user.Face * 1.6f);
-            sim.Action(user, "hit", 0);
+            TestStrike(sim, user);
             Check(sim.Enemy(trackers) && sim.Mobs.Count == 0 && sim.Seals == 0, "protected hunt and no boss reward");
             user.Pos = raiders.Pos;
             sim.Action(user, "pact", 0);
@@ -3597,7 +3746,7 @@ class Eden
             user.Hobbled = 0;
             user.Pos = sim.Sites[0].People[0].Pos + new V(0, 1.5f);
             user.Wait = 0;
-            sim.Action(user, "hit", 0);
+            TestStrike(sim, user);
             Check(!sim.Open(sim.Sites[0]), "attacking a merchant closes trade");
             sim.Mode = 0;
             user.Pos = raiders.Pos;
@@ -3726,7 +3875,7 @@ class Eden
             Check(!runner.Gear.Contains(blade) && runner.Shards == 5, "salvage once");
             for (int j = 0; j < 28; j++)
                 runner.FindGear();
-            Check(runner.Gear.Count == 18 && runner.Equipped.All(id => runner.Gear.Any(g => g.Id == id)), "gear limit preserves equipped items");
+            Check(runner.Gear.Count == Player.GearLimit && runner.Equipped.All(id => runner.Gear.Any(g => g.Id == id)), "gear limit preserves equipped items");
             var cave = realm.Vaults.First(v => v.Id == 1);
             Check(Enumerable.Range(-23, 50).All(y => !realm.Solid(cave.Spine(y))) && Enumerable.Range(1, 23).Any(i => realm.Solid(cave.Spine(-12) + new V(i, 0))), "cavern entrance and collision");
             runner.Pos = cave.Chest(0);
@@ -3736,6 +3885,11 @@ class Eden
             Check(runner.Bag[1] == stoneBefore + 6 + cave.Style * 2 && cave.ChestOpened(0) && !cave.ChestOpened(1),
                 "dungeon chest grants resources once");
             runner.Pos = cave.Chest(1);
+            runner.Bag[1] = Player.StackLimit(1);
+            realm.Action(runner, "interact", 0);
+            Check(!cave.ChestOpened(1), "full backpacks do not consume dungeon loot");
+            runner.Bag[1] = 0;
+            runner.Bag[3] = 0;
             realm.Action(runner, "interact", 0);
             runner.Pos = Beach + new V(0, -17);
             runner.Pos += new V(650, 0);
@@ -3751,7 +3905,7 @@ class Eden
             var troll = realm.Mobs.Single();
             troll.Pos = runner.Pos + runner.Face * 2;
             troll.Hp = 1;
-            realm.Action(runner, "hit", 0);
+            TestStrike(realm, runner);
             Check(cave.Beaten && realm.Seals == 0, "troll defeated outside main quest");
             int gems = runner.Bag[16];
             realm.Action(runner, "interact", 0);
@@ -3931,7 +4085,7 @@ class Eden
         w.Action(p, "build", 0);
         Check(p.Weapon == 9 && w.Huts.Count == 1 && p.Bag[0] == 5, "craft + build");
         w.Mobs[0].Pos = p.Pos + p.Face * 2;
-        w.Action(p, "heavy", 0);
+        TestStrike(w, p, true);
         Check(p.Bag[4] == 2, "combat");
         p.Pos = w.Sites[0].Pos;
         w.Action(p, "trade", 3);
@@ -3957,9 +4111,9 @@ class Eden
         foreach (var boss in story.Mobs.Where(m => m.Boss).ToArray())
         {
             hero.Pos = boss.Pos + new V(0, 2);
-            hero.Wait = 0;
+            hero.Wait = hero.Evade = hero.Flash = 0;
             boss.Hp = 1;
-            story.Action(hero, "hit", 0);
+            TestStrike(story, hero);
         }
         Check(story.Seals == 3, "boss seals");
         hero.Pos = Beach;
@@ -4097,7 +4251,7 @@ class Eden
     static P Up = P.UnitY;
     static P Flat(V q, float h = 0) => new(q.X, h, q.Y);
     static readonly int[] Palette = [0xe86942, 0x24bba1, 0xf5bd50, 0x868cff, 0xe68cba, 0xe3e6dc];
-    static readonly int[] Earth = [0xe9c687, 0x76a054, 0x35745a, 0xd1e6f4, 0x946151, 0x567c77, 0xc0c852, 0x54426f, 0x286071];
+    static readonly int[] Earth = [0xbc9b68, 0x65754c, 0x3c5844, 0xc0c9ca, 0x705349, 0x4d6358, 0x89965a, 0x4c3a50, 0x3a696d];
     static readonly V[] Trail = [Beach, Beach + new V(0, -62), Beach + new V(-40, -202), Beach + new V(20, -390), Beach + new V(226, -289), Beach + new V(-186, -127), Beach + new V(152, -108), Beach + new V(-95, -145), Beach + new V(0, 35)];
     static readonly string[] Zones = ["Пляж", "Лиственный лес", "Хвойная чаща", "Снежный хребет", "Горелый лес", "Болото", "Цветущий луг", "Грибной грот", "Океан"];
     static readonly string[] Tips = ["Ветки и мелкие камни", "Смешанные ресурсы", "Больше древесины", "Холод • нужен костёр", "Жара • возьмите воду", "Сырость • вязкая почва", "Много ягод и трав", "Звонарь слышит шаги", "Акулы на глубине от 4 м"];
@@ -4578,13 +4732,17 @@ void main(){
             for (int i = 0; i < blades; i++)
             {
                 V b = q + Dir(i * 2.35f) * (.58f + .23f * i);
-                P a = Ground(b) - Up * .04f;
+                P a = Ground(b) - Up * .025f;
                 for (int j = -1; j <= 1; j++)
                 {
-                    P tip = a + new P(j * .2f + .07f * Sin(time * 2 + b.X), .33f + .1f * Sin(b.Y + j), .06f * j);
-                    if (zone == 5)
-                        tip += Up * .5f;
-                    Rod(a, tip, .059f, .001f, Shade(j == 0 ? 0xafc956 : 0x5c983c, b), 3);
+                    P outward = Flat(Dir(i * 2.35f + j * 1.1f));
+                    P across = P.Cross(outward, Up);
+                    float height = .28f + .32f * Rand(i, j, (int)b.X + w.Seed) + (zone == 5 ? .43f : 0);
+                    P bend = a + outward * .11f + Up * (height * .59f);
+                    P tip = a + outward * (.24f + .07f * j) + Up * height + P.UnitX * (.09f * Sin(time * 2 + b.X));
+                    Color blade = Shade(zone == 5 ? 0x81915d : j == 0 ? 0xa2a76b : 0x5d794a, b);
+                    Cloth(a - across * .027f, a + across * .027f, bend + across * .019f, bend - across * .019f, blade);
+                    Cloth(bend - across * .019f, bend + across * .019f, tip, tip, blade);
                     if (j == 0 && zone == 6)
                     {
                         Rock(tip, .092f, Shade(i % 3 == 0 ? 0xffdd59 : i % 3 == 1 ? 0xf8f8e9 : 0xec89a9, b));
@@ -4640,11 +4798,12 @@ void main(){
                         6 => i % 2 == 0 ? 0xa9bf4c : 0x7ca545,
                         _ => i % 2 == 0 ? 0x477f37 : 0x609643
                     };
-                    Rock(tip, 1.48f + r * .49f, Shade(colour, q, .82f + i * .05f));
+                    P branch = P.Normalize(dir);
+                    Oval(tip, branch, 1.28f + r * .35f, .90f + .20f * r, 1.81f + .36f * r, Shade(colour, q, .81f + i * .05f));
                     if (detail > 0 && D(q, me.Pos) < 22)
                     {
-                        Rock(tip + dir * 1.12f + Up * .73f, .92f, Shade(colour, q, 1.08f));
-                        Rock(tip + dir * 1.39f - Up * .27f, .64f, Shade(colour, q, .79f));
+                        Oval(tip + dir * 1.07f + Up * .70f, branch, .96f, .48f, 1.11f, Shade(colour, q, 1.03f));
+                        Oval(tip + dir * 1.31f - Up * .29f, branch, .74f, .39f, .92f, Shade(colour, q, .74f));
                     }
                     if (zone == 5)
                         for (int j = 0; j < 3; j++)
@@ -4711,23 +4870,89 @@ void main(){
                     P a = Soil(q), b = Soil(q + new V(0, step)), c = Soil(q + new V(step, step)), d = Soil(q + new V(step, 0));
                     int biome = w.Biome(q, a.Y);
                     int col = Abs(c.Y - a.Y) > step * 1.35f || Abs(b.Y - d.Y) > step * 1.35f ? 0x645567 : Earth[biome];
-                    float tone = .84f + .11f * Rand(x + (int)center.X / step, z + (int)center.Y / step, w.Seed);
+                    float band = .5f + .5f * Sin(q.X * .037f + Sin(q.Y * .048f) * 2.8f);
+                    float tone = .78f + .14f * band + .09f * Rand(x + (int)center.X / step, z + (int)center.Y / step, w.Seed);
                     DrawTriangle3D(a, b, c, Shade(col, q, tone + (c.Y - b.Y) * .08f));
                     DrawTriangle3D(a, c, d, Shade(col, q, tone + .03f + (d.Y - a.Y) * .08f));
                 }
             Water();
             if (detail == 0 || w.Inside(me.Pos) != null)
                 return;
-            const int spacing = 4;
-            int radius = detail == 1 ? 7 : 10;
+            const int spacing = 3;
+            int radius = detail == 1 ? 9 : 13;
             int gx = (int)Floor(me.Pos.X / spacing), gz = (int)Floor(me.Pos.Y / spacing);
             for (int x = gx - radius; x <= gx + radius; x++)
                 for (int z = gz - radius; z <= gz + radius; z++)
                 {
                     V q = new V(x + Rand(x, z, w.Seed), z + Rand(z, x, w.Seed + 1)) * spacing;
-                    if (Visible(q, 4))
-                        Grass(q);
+                    if (!Visible(q, 4))
+                        continue;
+                    Grass(q);
+                    float seed = Rand(x, z, w.Seed + 29);
+                    if (seed < .14f && D(q, me.Pos) < 30)
+                        ShoreDetail(q, seed, x + z);
                 }
+        }
+        void ShoreDetail(V q, float seed, int index)
+        {
+            float height = w.Land(q);
+            if (height < .06f || w.Inside(q) != null || w.Solid(q) || w.Reserved(q))
+                return;
+            P a = Ground(q);
+            P dir = Flat(Dir(index * 2.4f));
+            int zone = w.Zone(q);
+            if (zone == 0 || height < 1.2f)
+            {
+                P end = a + dir * (seed < .06f ? .86f : .48f) + Up * .09f;
+                Rod(a + Up * .067f, end, .057f, .038f, Shade(0x9b8669, q), 5);
+                Rod(end, end + dir * .18f + Up * .12f, .035f, .008f, Shade(0x74654f, q), 5);
+                return;
+            }
+            if (zone is 1 or 2 or 5 && seed < .08f)
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    P outward = Flat(Dir(i * Tau / 6 + index));
+                    P side = P.Cross(outward, Up);
+                    P ridge = a + outward * .27f + Up * (.24f + .08f * Sin(i));
+                    P tip = a + outward * .58f + Up * .15f;
+                    Cloth(a, ridge + side * .11f, tip, ridge - side * .11f, Shade(i % 2 == 0 ? 0x769260 : 0x506f4c, q));
+                }
+                return;
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                V stone = q + Dir(i * 2.4f + index) * (.18f + i * .12f);
+                Oval(Ground(stone) + Up * .025f, dir, .095f + i * .038f, .061f, .14f, Shade(0x777e70, stone));
+            }
+        }
+        void Boulder(P basePt, V q, int id, int biome)
+        {
+            const int faces = 7;
+            P RingPoint(int face, int layer)
+            {
+                int i = face % faces;
+                float variation = Rand(i, id, w.Seed);
+                float radius = (.82f + .46f * variation) * (layer == 0 ? .85f : layer == 1 ? 1 : .53f);
+                V offset = Dir(i * Tau / faces + id % 101 * .13f + variation * .38f) * radius;
+                offset.Y *= .71f;
+                float height = layer == 0 ? .14f : layer == 1 ? .51f + variation * .20f : .96f + variation * .21f;
+                return basePt + Flat(offset, height);
+            }
+            P peak = basePt + new P(.17f, 1.13f, -.06f);
+            for (int i = 0; i < faces; i++)
+            {
+                P lower = RingPoint(i, 0), lowerNext = RingPoint(i + 1, 0);
+                P seam = RingPoint(i, 1), seamNext = RingPoint(i + 1, 1);
+                P rim = RingPoint(i, 2), rimNext = RingPoint(i + 1, 2);
+                float tint = .84f + .18f * Rand(i, id, w.Seed + 32);
+                Cloth(lower, lowerNext, seamNext, seam, Shade(0x646b63, q, tint));
+                Cloth(seam, seamNext, rimNext, rim, Shade(0x838981, q, tint));
+                int top = (biome is 1 or 2 or 5) && i % 3 != 0 ? 0x788365 : biome == 3 ? 0xb5c4c5 : 0x969184;
+                DrawTriangle3D(rimNext, rim, peak, Shade(top, q, tint));
+                if (D(q, me.Pos) < 24 && i % 2 == 0)
+                    Rod(seam, seamNext, .025f, .013f, Shade(0xa49b85, q), 4);
+            }
         }
         void Tree(Node n)
         {
@@ -4765,7 +4990,17 @@ void main(){
                 float h = w.TreeHeight(n);
                 P crown = a + Up * h + P.UnitX * Sin(time * 1.6f + r * 30) * .09f;
                 crown += P.UnitX * (amount * .16f * Sin(time * 17));
-                Rod(a, crown, biome == 2 ? .31f : .24f, .105f, Paint(biome == 4 ? 0x36282c : biome == 1 && r > .56f ? 0xd4c9ac : 0x78462e));
+                int bark = biome == 4 ? 0x423738 : biome == 1 && r > .56f ? 0xb9ab8e : 0x725949;
+                P bend = P.Lerp(a, crown, .54f) + Flat(Dir(r * Tau)) * (.11f + .3f * r);
+                Rod(a, bend, biome == 2 ? .36f : .29f, .17f, Paint(bark));
+                Rod(bend, crown, .173f, .075f, Paint(bark, 1.04f));
+                if (d < 26)
+                    for (int j = 0; j < 5; j++)
+                    {
+                        P side = Flat(Dir(r + j * Tau / 5));
+                        Rod(a + side * .23f + Up * .22f, bend + side * .14f - Up * (.13f * j), .043f, .012f,
+                            Paint(j % 2 == 0 ? bark : 0x554437, .91f), 4);
+                    }
                 if (d < 26)
                 {
                     for (int k = 0; k < 5; k++)
@@ -4788,9 +5023,15 @@ void main(){
                     Rock(a + Up * .30f, .23f, Paint(0x96a3a6));
                     return;
                 }
-                Rock(a + Up * .52f, .89f, Paint(0x60727e));
-                Rock(a + new P(-.24f, .89f, .06f), .55f, Paint(0x9caab2));
-                Rock(a + new P(.25f, .37f, .1f), .34f, Paint(0xa6afb0));
+                P seam = Flat(Dir(r * Tau));
+                Boulder(a, q, n.Id, biome);
+                if (d < 30)
+                {
+                    P side = P.Cross(seam, Up);
+                    for (int i = 0; i < 3; i++)
+                        Oval(a + side * (.74f + i * .16f) + seam * (.1f - .15f * i) + Up * .19f,
+                            seam, .18f, .13f, .24f, Paint(0x756e61, .9f + i * .09f));
+                }
             }
             else
             {
@@ -4999,7 +5240,16 @@ void main(){
             }, q);
             Color dye = Shade(accent, q), rope = Shade(0xe4b56f, q);
             bool close = D(q, me.Pos) < 36;
-            Box(a - Up * .45f, w0 * 2 + .38f, 1, d * 2 + .38f, wood);
+            Color stone = Shade(0x6a6e62, q);
+            Box(a - Up * .43f, w0 * 2 + .48f, .90f, d * 2 + .48f, stone);
+            if (close)
+                for (int k = -3; k <= 3; k++)
+                {
+                    float offset = k * (w0 / 3.3f);
+                    float tint = .79f + .25f * Rand(k, clan, (int)q.Y);
+                    Box(a + x * offset + z * l.Door * (d + .27f) - Up * .27f,
+                        w0 / 3.5f, .23f + .09f * Abs(Sin(k)), .23f, Shade(0x878376, q, tint));
+                }
             for (int i = -1; i <= 1; i += 2)
             {
                 for (int j = -1; j <= 1; j += 2)
@@ -5019,8 +5269,19 @@ void main(){
                     P jamb = a + z * l.Door * d + x * i * 1.41f;
                     Rod(jamb, jamb + Up * 2.9f, .13f, .13f, wood);
                     if (close)
-                        for (int j = 0; j < 4; j++)
-                            Box(a + x * i * w0 + Up * (.32f + j * .82f), .37f, .1f, d * 2, wood);
+                    {
+                        for (int j = 0; j < 7; j++)
+                        {
+                            float row = .25f + j * (h - .43f) / 7;
+                            Box(a + x * i * (w0 + .14f) + Up * row, .10f, .13f, d * 2,
+                                Shade(clan == 2 ? 0x60493d : 0x81664c, q, .84f + .27f * Rand(j, clan, (int)q.X)));
+                        }
+                        float windowY = h * .53f;
+                        P pane = a + x * i * (w0 + .205f) + Up * windowY + z * (d * .32f);
+                        Box(pane, .11f, .84f, 1.05f, wood);
+                        Box(pane + x * i * .06f, .03f, .62f, .83f, Shade(0xa58c5a, q, w.Night ? 1.08f : .52f));
+                        Box(pane + x * i * .085f, .04f, .68f, .092f, wood);
+                    }
                     Box(a + x * i * w0 + Up * (h - .45f), .39f, .48f, d * 2, dye);
                     if (clan == 2)
                         Rod(jamb + Up * 2.4f, jamb + Up * 4.3f + z * l.Door * 1.24f, .2f, .007f, rope);
@@ -5089,6 +5350,16 @@ void main(){
                     P side = roof + z * i * (d + .69f);
                     Cloth(side - x * (w0 + .65f), side + x * (w0 + .65f), peak + x * ridge, peak - x * ridge, dye);
                     Cloth(roof + x * i * (w0 + .65f) - z * (d + .69f), roof + x * i * (w0 + .65f) + z * (d + .69f), peak + x * i * ridge, peak + x * i * ridge, wall);
+                    if (close)
+                        for (int course = 0; course < 5; course++)
+                        {
+                            float t0 = course / 5f, t1 = (course + .93f) / 5f;
+                            P low = P.Lerp(side, peak, t0) + Up * .035f, high = P.Lerp(side, peak, t1) + Up * .035f;
+                            float lowW = (w0 + .65f) * (1 - t0) + ridge * t0;
+                            float highW = (w0 + .65f) * (1 - t1) + ridge * t1;
+                            Cloth(low - x * lowW, low + x * lowW, high + x * highW, high - x * highW,
+                                Shade(stall ? 0xa69a6b : clan == 2 ? 0x725349 : 0x7d7763, q, .83f + .17f * Rand(course, clan, w.Seed)));
+                        }
                     Box(side, w0 * 2 + 1.4f, .21f, .22f, wood);
                     for (int j = -4; j <= 4; j++)
                     {
@@ -5959,7 +6230,7 @@ void main(){
             P strike = Motion(StrikeMotion, 1 - Sat(p.Swing / .32f));
             P gait = Motion(p.Moving ? p.Duck ? SneakMotion : WalkMotion : IdleMotion,
                 Cycle(p.Moving ? p.Walk : time * 2.6f + q.X));
-            float prep = Sat(p.Hold);
+            float prep = Max(Sat(p.Hold), Sat(p.StrikeWind * 5));
             int weapon = p.Job != 0 && w.Nearby(p) is Node active ? w.Tool(active) : p.Weapon;
             a += PoseOffset(gait + strike * .24f, r, Up, f) - Up * (.089f * prep);
             P shoulder = a + Up * (1.17f + .027f * Sin(time * 4 + q.X)) + f * (pose == 3 ? .45f : 0);
@@ -6100,7 +6371,7 @@ void main(){
         {
             P r = P.Normalize(P.Cross(look, Up)), u = P.Cross(r, look);
             float beat = Sat(me.Swing / .32f);
-            float swing = Sin(PI * beat), wind = Sat(me.Hold) + .46f * Sin(PI * Sat((beat - .64f) / .36f));
+            float swing = Sin(PI * beat), wind = Max(Sat(me.Hold), Sat(me.StrikeWind * 5)) + .46f * Sin(PI * Sat((beat - .64f) / .36f));
             P gait = Motion(me.Swim ? SwimMotion : me.Moving ? me.Duck ? SneakMotion : WalkMotion : IdleMotion,
                 Cycle(me.Swim ? me.Stroke : me.Moving ? me.Walk : time * 2.6f));
             P strike = Motion(StrikeMotion, 1 - beat);
@@ -7318,7 +7589,9 @@ void main(){
             Rect(751, 213, 390, 394, 0x192f35);
             Icon(id, 800, 265, 59);
             Txt(trade ? services[chosen] : bag ? Items[id] : recipes[chosen].Name, 847, 239, 24, White, false, true);
-            Txt(trade ? terms[chosen] : build ? "Чертёж" : $"В рюкзаке   × {p.Bag[id]}", 848, 272, 17, Gold);
+            int limit = Player.StackLimit(id);
+            Txt(trade ? terms[chosen] : build ? "Чертёж" : limit == int.MaxValue
+                ? $"В рюкзаке   × {p.Bag[id]}" : $"В рюкзаке   {p.Bag[id]} / {limit}", 848, 272, 17, Gold);
             if (trade)
             {
                 var t = town!;
@@ -7907,7 +8180,7 @@ void main(){
                 {
                     Tile(22, 330, 111, 35, Ink);
                     Icon(17, 43, 347, 25);
-                    Txt("I    " + p.Gear.Count + "/18", 62, 337, 16, Gold);
+                    Txt($"I    {p.Gear.Count}/{Player.GearLimit}", 62, 337, 16, Gold);
                 }
                 if (w.ChestNear(p.Pos) is { } chest)
                 {
@@ -7969,7 +8242,9 @@ void main(){
             }
 
             DrawCircle(640, 360, 4, C(Ink, 150));
-            DrawCircle(640, 360, 2, C(White));
+            DrawCircle(640, 360, 2, C(p.StrikeWind > 0 ? Gold : p.Block ? Mint : White));
+            if (p.StrikeWind > 0 || p.Block)
+                DrawCircleLines(640, 360, p.Block ? 10 : 8 + p.StrikeWind * 20, C(p.Block ? Mint : Gold, 210));
             string prompt = "";
             int symbol = 0;
             if (w.Party.Any(o => o.Down > 0 && o.Bite <= 0 && o != p && D(o.Pos, p.Pos) < 3))
@@ -8378,7 +8653,7 @@ void main(){
                 return;
             }
             var pick = p.Gear.Find(t => t.Id == selection) ?? p.Gear.LastOrDefault();
-            for (int i = 0; i < 18; i++)
+            for (int i = 0; i < Math.Max(Player.GearLimit, p.Gear.Count); i++)
             {
                 int x = 138 + i % 6 * 86, y = 173 + i / 6 * 96;
                 Relic? g = i < p.Gear.Count ? p.Gear[i] : null;
@@ -8562,7 +8837,8 @@ void main(){
                 case "Помощь":
                     string[] lines = [
                       "WASD   Ходьба     Shift   Бег     Ctrl   Красться     Пробел   Прыжок     Alt   Рывок",
-          "ЛКМ   Удар     Q   Удержать и отпустить для сильного удара     ПКМ   Блок",
+          "ЛКМ   Удар с замахом     Q   Сильный удар     ПКМ   Блок только спереди",
+          "Парирование: поднимите блок перед попаданием. Огонь дракона обходите или уклоняйтесь.",
           "Блок в первые 0,26 с парирует удар. Красный круг предупреждает об атаке.",
           "E   Собрать, поднять друга, использовать постройку или удочку у воды",
           "C   Крафт 3 × 3. ЛКМ добавляет, ПКМ убирает. Схемы можно сдвигать и отражать.",
