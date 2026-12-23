@@ -4153,29 +4153,120 @@ class Eden
             DrawSphereEx(P.Zero, 1, n / 2, n, color);
             Rlgl.PopMatrix();
         }
+        // Меши из art/LostEdenParts.blend. Они встроены для однофайлового запуска игры.
+        readonly record struct CharacterMesh(P[] Points, ushort[] Indices)
+        {
+            public static CharacterMesh Read(string encoded)
+            {
+                byte[] data = Convert.FromBase64String(encoded);
+                int count = data[0] | data[1] << 8;
+                P[] points = new P[count];
+                int offset = 2;
+                for (int i = 0; i < count; i++, offset += 3)
+                    points[i] = new P(unchecked((sbyte)data[offset]), unchecked((sbyte)data[offset + 1]), unchecked((sbyte)data[offset + 2])) / 110f;
+                ushort[] indices = new ushort[(data.Length - offset) / 2];
+                for (int i = 0; i < indices.Length; i++, offset += 2)
+                    indices[i] = (ushort)(data[offset] | data[offset + 1] << 8);
+                return new(points, indices);
+            }
+        }
+        static readonly CharacterMesh HelmetMesh = CharacterMesh.Read("""
+            mADpkh/n4nCj4h7pmEDpqlvSmB/Rn0DRrlbDtE/N4mq34ljoxGvOw2S9xFWrxB+8qh+o4j2ywz+/rj7lHmzibhycHh3kPGTjVlLJ
+            HmbGPV3GUk+3TEnEaBysVhziaDnEYTqwUjmhHjuxHlWePB2lPTuyPFDpkuGj4uLn4pDSmOG8quHpmMDRn8C/rsLDtLGo4sO34qir
+            xOGyw8G9xKvoxJXpqqXN4pbOw5zRrqribuTlHpScHuPiaMfjVq7EaOTEYcbGUrG3TLfJHpqxHqvkPJzGPaOyPLCePOOsVuShHsWl
+            PcWwUscXkh9d4h4Z4nAumB9Eqh8XmEAvn0BBrj49tE9Y4j1J4lhVxB9Owz9DxFUYxGsXqlsz4moyw2QvrlYebhwbHmxkHh0eaDkd
+            VlI8aBw8YTo6Uk9JTEk3HmZPHlUcPGQ6PV1OPFBiPB1UVhxfHjtbPTtQUjkXkuEZ4pBd4uIXmMAXqqUumOEvn8Avrqo9tLEz4pZJ
+            4qgYxJUyw5xDxKtVxOFEquFY4sNOw8FBrsIebuRkHuMbHpQ8aORUVuQeaMc8YcZQUsdJTLdfHsVPHqtiPONbPcVOPLAcPJwdVq43
+            Hpo6PaM6UrEDAAUAAAAEAAYAAwAGAA8ABQAGAAgAEgAJAAsAAQAJAA0ADAAMAAQACwAMAAgABwAOABAAAgAPABEADgARAAoAEAAR
+            AAgADQAWABgAEwAXABkAFgAZACIAGAAZABsAJQAcAB4AFAAdAB8AHAAfABcAHgAfABsAGgAhACMAFQAhACUAJAAjACAAHQAkABsA
+            IAApACsAJgAqACwAKQAsADUAKwAsAC4AOAAvADEAJwAwADIALwAyACoAMQAyAC4ALQA0ADYAKAA1ADcANAA2ADMAMAA3AC4AMwA8
+            AD4AOQA9AD8APAA/AEgAPgA/AEEASwBCAEQAOgBDAEUAQgBFAD0ARABFAEEAQABHAEkAOwBHAEsASgBJAEYAQwBKAEEARgBPAFEA
+            TABQAFIATwBSAFsAUQBSAFQAXgBVAFcATQBWAFgAVQBYAFAAVwBYAFQAUwBaAFwATgBbAF0AWgBcAFkAVgBdAFQAWQBiAGQAXwBj
+            AGUAYgBlAG4AZABlAGcAcQBoAGoAYABpAGsAaABrAGMAagBrAGcAZgBtAG8AYQBtAHEAcABvAGwAaQBwAGcAbAB1AHcAcgB2AHgA
+            dQB4AIEAdwB4AHoAhAB7AH0AcwB7AH8AfgB+AHYAfQB+AHoAeQCAAIIAdACBAIMAgACDAHwAggCDAHoAfwCIAIoAhQCJAIsAiACL
+            AJQAigCLAI0AlwCOAJAAhgCOAJIAkQCQAIwAiQCRAI0AjACTAJUAhwCUAJYAkwCWAI8AlQCWAI0AkgAAACkAJgAFACoAKQAPADEA
+            KgAOACcAMQATAAkAAQAYAAoACQAiABAACgAhAAIAEAA5ABwAFAA+AB0AHABIACMAHQBHABUAIwA6ADYAQgBCADAAQwBDAC8ASQBJ
+            ACcAOwAmAHUAcgArAHYAdQA1AH0AdgA0AHMAfQCFADwAOQCKAD0APACUAEQAPQCTADoARAB0AI4AhgCCAI8AjgB8AJUAjwB7AIcA
+            lQByAE8ATAB3AFAATwCBAFcAUACAAE0AVwBfAIgAhQBkAIkAiABuAJAAiQBtAIYAkABgAFwAaABoAFYAaQBpAFUAbwBvAE0AYQBM
+            AAMAAABRAAQAAwBbAAsABABaAAEACwAUAGIAXwAeAGMAYgAXAGoAYwAWAGAAagByAAAAJgAVACcAAgBgAAEATgA5AF8AhQA6AHMA
+            KACGAE0AdAADAAYABQAEAAcABgAGABIADwAGAAcACAAJAAwACwAJAAoADQAMAAcABAAMAA0ACAAOABEAEAAPABIAEQARAA0ACgAR
+            ABIACAAWABkAGAAXABoAGQAZACUAIgAZABoAGwAcAB8AHgAdACAAHwAfABoAFwAfACAAGwAhACQAIwAhACIAJQAjACQAIAAkACUA
+            GwApACwAKwAqAC0ALAAsADgANQAsAC0ALgAvADIAMQAwADMAMgAyAC0AKgAyADMALgA0ADcANgA1ADgANwA2ADcAMwA3ADgALgA8
+            AD8APgA9AEAAPwA/AEsASAA/AEAAQQBCAEUARABDAEYARQBFAEAAPQBFAEYAQQBHAEoASQBHAEgASwBJAEoARgBKAEsAQQBPAFIA
+            UQBQAFMAUgBSAF4AWwBSAFMAVABVAFgAVwBWAFkAWABYAFMAUABYAFkAVABaAF0AXABbAF4AXQBcAF0AWQBdAF4AVABiAGUAZABj
+            AGYAZQBlAHEAbgBlAGYAZwBoAGsAagBpAGwAawBrAGYAYwBrAGwAZwBtAHAAbwBtAG4AcQBvAHAAbABwAHEAZwB1AHgAdwB2AHkA
+            eAB4AIQAgQB4AHkAegB7AH4AfQB7AHwAfwB+AHkAdgB+AH8AegCAAIMAggCBAIQAgwCDAH8AfACDAIQAegCIAIsAigCJAIwAiwCL
+            AJcAlACLAIwAjQCOAJEAkACOAI8AkgCQAJEAjACRAJIAjQCTAJYAlQCUAJcAlgCWAJIAjwCWAJcAjQAAAAUAKQAFAA8AKgAPAA4A
+            MQAOAAIAJwATABgACQAYACIACgAiACEAEAAhABUAAgA5AD4AHAA+AEgAHQBIAEcAIwBHADsAFQA6ACgANgBCADYAMABDADAALwBJ
+            AC8AJwAmACsAdQArADUAdgA1ADQAfQA0ACgAcwCFAIoAPACKAJQAPQCUAJMARACTAIcAOgB0AIIAjgCCAHwAjwB8AHsAlQB7AHMA
+            hwByAHcATwB3AIEAUACBAIAAVwCAAHQATQBfAGQAiABkAG4AiQBuAG0AkABtAGEAhgBgAE4AXABoAFwAVgBpAFYAVQBvAFUATQBM
+            AFEAAwBRAFsABABbAFoACwBaAE4AAQAUAB4AYgAeABcAYwAXABYAagAWABMAYAByAEwAAAAVADsAJwBgABMAAQA5ABQAXwA6AIcA
+            cwCGAGEATQA=
+            """);
+        static readonly CharacterMesh ShellMesh = CharacterMesh.Read("""
+            YADIkjHLz26LzzHImlCmmjKook6rzmbJsGaqsl6QsDKUzlCZsk7SMW7VbjGZMTHUUGa1Mma5Tl67ZjLVZlC7Xk6hMlCkUDKrTk7I
+            ks+Lz8/Lz5Kmms/ImrCoorKUzrCQsM+ZsrLJsJqrzpqqsqLVbs/SMZKZMc/VZrC7Zs67XrK1MprUUJq5TqKkUM6hMrCrTrI4kjF1
+            zzE1z25amjE4mlBYok5szlBwsDFnsk43sGZVzmZWsl4rbjEuMW5nMTErZlBFZjJFXk5LMmYsUGZHTl5cUDJfMlBVTk44ks81z5J1
+            z884mrBams5YorJVzpo3sJpWsqJwsM5szrBnsrIrbs9nMc8uMZJFZs8rZrBFXrJfMrBcUM9VTrIsUJpLMppHTqIAAAUABAADAAgA
+            BQAGAAcAAQAKAAgABgAJAAoAAgAEAAsACQAFAAgACwAMABEAEAAPABQAEQASABMADQAWABQAEgAVABYADgAQABcAFQARABQAFwAY
+            AB0AHAAbACAAHQAeAB8AGQAeACMAIAAhACIAGgAcACMAIQAdACAAIwAnACgAJAArACkAJwAlACwAKwAqAC8ALAAtAC4AJgAtACkA
+            LwApACwALwAwADUANAAzADgANQA2ADcAMQA2ADsAOAA5ADoAMgA0ADsAOQA1ADgAOwA/AEAAPABDAEEAPwA9AEQAQwBCAEcARABF
+            AEYAPgBFAEEARwBBAEQARwBIAE0ATABLAFAATQBOAE8ASQBSAFAATgBRAFIASgBMAFMAUQBNAFAAUwBXAFgAVABbAFkAVwBaAFsA
+            VQBeAFwAWgBWAF8AXgBdAFkAXwBZAFwAXwAAABsAGAAEAB8AGwAfAAIAGQABABAABgAGABUACgAKAA4AAgAkABIADQAoABYAEgAt
+            AA4AFgAaACoAJQAiAC4AKgAeACYALgAYAEsASABLACEATwAhAEkATwBUACcAJABYACsAJwBdACUAKwBVAFIAWgBaAE4AXgBeAEkA
+            VgBIADMAMABMADcAMwA3AEoAMQBUAEAAVwBAAFsAVwBFAFUAWwAyAEIAPQA6AEYAQgA2AD4ARgAwAAMAAAADADkABwA5AAEABwAN
+            AD8APAATAEMAPwAPAD0AQwBIAAAAGAAOABkAAgA9AAEAMgAkADwAVAAlAEkAGgBVADEASgAAAAMABQADAAcACAAGAAgABwAKAAsA
+            CAAJAAsACgAEAAUACwAMAA8AEQAPABMAFAASABQAEwAWABcAFAAVABcAFgAQABEAFwAYABsAHQAbAB8AIAAeACAAHwAeACIAIwAh
+            ACMAIgAcAB0AIwAnACkAKAArACwAKQAlACoALAAqAC4ALwAtAC8ALgAtACgAKQAwADMANQAzADcAOAA2ADgANwA2ADoAOwA5ADsA
+            OgA0ADUAOwA/AEEAQABDAEQAQQA9AEIARABCAEYARwBFAEcARgBFAEAAQQBIAEsATQBLAE8AUABOAFAATwBSAFMAUABRAFMAUgBM
+            AE0AUwBXAFkAWABbAFwAWQBaAFwAWwBeAF8AXABWAF0AXwBdAFgAWQAAAAQAGwAEAAkAHwAfAAkAAgABAAwAEAAGABAAFQAKABUA
+            DgAkACgAEgAoAC0AFgAtACYADgAaACIAKgAiAB4ALgAeABkAJgAYABwASwBLABwAIQAhABoASQBUAFgAJwBYAF0AKwBdAFYAJQBV
+            AEoAUgBaAFIATgBeAE4ASQBIAEwAMwBMAFEANwA3AFEASgBUADwAQABAAEUAWwBFAD4AVQAyADoAQgA6ADYARgA2ADEAPgAwADQA
+            AwADADQAOQA5ADIAAQANABMAPwATAA8AQwAPAAwAPQBIADAAAAAOACYAGQA9AAwAAQAkAA0APAAlAFYASQBVAD4AMQA=
+            """);
+
+        static void CharacterPart(CharacterMesh mesh, P center, P forward, float x, float y, float z, Color tint)
+        {
+            P side = P.Cross(forward, Up);
+            Rlgl.Begin((int)DrawMode.Triangles);
+            Rlgl.Color4ub(tint.R, tint.G, tint.B, tint.A);
+            foreach (ushort index in mesh.Indices)
+            {
+                P point = mesh.Points[index];
+                P vertex = center + side * (point.X * x) + Up * (point.Y * y) - forward * (point.Z * z);
+                Rlgl.Vertex3f(vertex.X, vertex.Y, vertex.Z);
+            }
+            Rlgl.End();
+        }
+        void Lens(P at, P facing, float size, Color iris, float open = 1, float glance = 0)
+        {
+            P side = P.Cross(facing, Up);
+            Oval(at, facing, size * 1.18f, size * (open + .16f), size * .5f, C(0x261d37));
+            Oval(at + facing * size * .27f, facing, size, size * open, size * .46f, iris);
+            if (open < .25f)
+                return;
+            P pupil = at + facing * size * .68f + side * (size * glance);
+            Oval(pupil, facing, size * .48f, size * .61f * open, size * .24f, C(0x171629));
+            Rock(pupil + (facing * .2f + Up * .27f - side * .15f) * size, size * .17f, C(White));
+        }
+
         // Капюшон с затемнённым визором и независимыми подвижными зрачками.
         void Hood(Player p, P h, P f, P r, Color shell, bool npc)
         {
             Color seal = Shade(0x282036, p.Pos), glass = Shade(0x183043, p.Pos);
             float t = time + p.Pos.X * .41f;
             float blink = p.Down > 0 ? .06f : 1 - .93f * Sat((Sin(t * 1.72f) - .994f) * 180);
-            Oval(h, f, .425f, .405f, .375f, shell);
-            Oval(h + f * .195f, f, .407f, .316f, .25f, seal);
-            Oval(h + f * .242f, f, .38f, .285f, .23f, glass);
+            CharacterPart(HelmetMesh, h, f, .50f, .43f, .40f, shell);
+            CharacterPart(HelmetMesh, h + f * .275f, f, .429f, .27f, .16f, seal);
+            CharacterPart(HelmetMesh, h + f * .321f, f, .389f, .229f, .127f, glass);
             for (int i = -1; i <= 1; i += 2)
             {
                 P ear = h + r * i * .395f;
                 Rod(ear - r * i * .05f, ear + r * i * .063f, .147f, .129f, seal);
                 Rod(ear + r * i * .065f, ear + r * i * .082f, .094f, .09f, shell);
                 Rock(ear + r * i * .084f, .036f, C(0xffda73));
-                P eye = h + f * .428f + r * i * .155f + Up * .018f;
-                Oval(eye, f, .132f, .16f * blink, .083f, Shade(0xfff8dd, p.Pos));
-                if (blink > .5f)
-                {
-                    P pupil = eye + f * .091f + r * (.024f * Sin(t * 2) - i * .023f) + Up * (p.Talk > 0 ? .026f : .006f);
-                    Oval(pupil, f, .057f, .079f * blink, .029f, C(0x141426));
-                    Rock(pupil + f * .027f + Up * .033f - r * .014f, .018f, C(0xffffff));
-                }
+                P eye = h + f * .44f + r * i * .166f + Up * .038f;
+                Lens(eye, f, .14f, Shade(i < 0 ? 0xffe6a3 : 0xe9f9ee, p.Pos), blink, .25f * Sin(t * 2) - i * .14f);
                 Oval(h + f * .381f + r * i * .235f - Up * .126f, f, .054f, .021f, .029f, C(0xff8367));
             }
             Oval(h + f * .427f - Up * .174f, f, .062f, p.Talk > 0 ? .05f + .025f * Sin(time * 28) : .016f, .026f, C(0xffb354));
@@ -4295,7 +4386,7 @@ void main(){
             Rod(a, a + f * 1.13f, .54f, .28f, back, 9);
             Rod(a + f * .42f - Up * .26f, a + f * 1.27f - Up * .17f, .3f, .13f, belly);
             Rod(a + Up * .18f, a + Up * 1.05f - f * .39f, .35f, .018f, back, 4);
-            Oval(a + f * .96f, f, .356f, .293f, .343f, back);
+            CharacterPart(HelmetMesh, a + f * .89f, f, .43f, .36f, .43f, back);
             Oval(a + f * 1.164f - Up * .096f, f, .317f, .109f + .135f * leap, .158f, C(0x3c1f37));
             for (int j = -3; j <= 3; j++)
             {
@@ -4308,9 +4399,7 @@ void main(){
                 Rod(tail, tail - f * .34f + Up * .66f * i, .18f, .015f, back, 4);
                 Rod(a + r * i * .35f, a + r * i * 1.22f - f * .51f + Up * .117f * Sin(time * 5), .21f, .01f, back, 4);
                 P eye = a + f * .82f + Up * .172f + r * i * .299f;
-                Rock(eye, .135f, C(0xfff9d1));
-                Rock(eye + f * .093f + r * i * .046f, .075f, C(Ink));
-                Rock(eye + f * .15f + Up * .035f + r * i * .062f, .023f, C(White));
+                Lens(eye + r * i * .084f + Up * .046f, P.Normalize(f + r * i * .64f), .158f, C(0xf0fcd7), 1, -.17f * i);
                 for (int j = 0; j < 7; j++)
                     Rock(a - f * (j * .38f) + r * i * (.46f + .11f * j) + Up * .24f, .06f + .028f * Sin(j + time * 6), C(0xd0ffff));
             }
@@ -5139,7 +5228,7 @@ void main(){
             Color paint = Shade(rabbit ? (w.Zone(q) == 3 ? 0xfffaf8 : 0xe1b99a) : shell ? 0x8cb049 : fox ? 0xe76328 : 0x754334, q);
             Color cream = Shade(shell ? 0xebd675 : rabbit ? 0xfff1de : fox ? 0xffe6bb : 0xe69d7c, q), dark = Shade(0x332139, q);
             Shadow(foot, k * .65f);
-            Oval(b, f, (shell ? .52f : .39f) * k, (shell ? .26f : .398f) * k, .64f * k, shell ? Shade(0x2d6851, q) : paint);
+            CharacterPart(ShellMesh, b, f, (shell ? .55f : .40f) * k, (shell ? .30f : .37f) * k, .64f * k, shell ? Shade(0x2d6851, q) : paint);
             if (shell)
             {
                 for (int j = 0; j < 6; j++)
@@ -5150,7 +5239,7 @@ void main(){
                 Oval(b + Up * .246f * k, f, .21f * k, .063f * k, .22f * k, Shade(0xb7bd42, q));
             }
             P h = b + (f * .608f + Up * ((shell ? .034f : .238f) + (-.111f * windUp + .176f * lunge + .032f * Sin(time * 4 + q.Y)))) * k;
-            Rock(h, (shell ? .237f : .339f) * k, paint);
+            CharacterPart(HelmetMesh, h, f, (shell ? .28f : .40f) * k, (shell ? .25f : .39f) * k, (shell ? .26f : .39f) * k, paint);
             if (!shell)
             {
                 Oval(h + (f * .258f - Up * .09f) * k, f, .191f * k, .147f * k, .19f * k, cream);
@@ -5167,9 +5256,8 @@ void main(){
             }
             for (int i = -1; i <= 1; i += 2)
             {
-                P eye = h + (f * (shell ? .169f : .254f) + r * i * (shell ? .126f : .167f) + Up * .059f) * k;
-                Rock(eye, .075f * k, C(Ink));
-                Rock(eye + (f * .056f + Up * .037f) * k, .024f * k, C(White));
+                P eye = h + (f * (shell ? .253f : .365f) + r * i * (shell ? .14f : .212f) + Up * .08f) * k;
+                Lens(eye, f, (shell ? .095f : .136f) * k, C(m.Kind == 7 ? 0xffc28e : 0xfff2d5), 1, -.16f * i);
                 if (!shell)
                 {
                     P ear = h + (r * i * .174f + Up * .203f) * k;
@@ -5280,8 +5368,9 @@ void main(){
             Rod(chest, h, .119f, .113f, skin);
             Rod(hip - Up * (style == 3 ? .39f : .225f), hip + Up * .04f, .296f * build, .196f * build, dye, 10);
             Rod(hip, hip + Up * .083f, .216f * build, .213f * build, hair);
-            Oval(h, f, .206f, .244f, .204f, skin);
-            Oval(h + Up * .111f - f * .05f, f, .222f, .182f, .216f, hair);
+            CharacterPart(ShellMesh, (hip + chest) * .5f, f, .28f * build, .33f, .223f, dye);
+            CharacterPart(HelmetMesh, h, f, .292f, .286f, .235f, skin);
+            CharacterPart(HelmetMesh, h + Up * .156f - f * .082f, f, .30f, .17f, .192f, hair);
             if (dist < 29)
             {
                 Rod(chest + Up * .098f, chest + Up * .148f, .162f, .149f, dye);
@@ -5323,12 +5412,11 @@ void main(){
                         P plume = ear + Up * .09f;
                         Rod(plume, plume + r * side * .133f + Up * (.334f + .063f * Sin(t)) - f * .12f, .068f, .006f, clan == 1 ? dye : pale, 5);
                     }
-                    P eye = h + f * ((clan == 2 || clan == 3 && guard) ? .213f : .185f) + r * side * .081f + Up * .019f;
-                    Oval(eye, f, .055f, .035f, .023f, ink);
+                    P eye = h + f * .243f + r * side * .113f + Up * .035f;
+                    float open = Sin(t * 1.81f) > .989f ? .13f : 1;
+                    Lens(eye, f, .092f, Shade(clan == 2 ? 0xffc38d : 0xffefd7, q), open, .16f * Sin(t));
                     if (near)
                     {
-                        if (Sin(t * 1.81f) < .986f)
-                            Rock(eye + f * .024f, .014f, C(White));
                         Rod(eye + Up * .046f - r * side * .043f, eye + Up * .064f + r * side * .062f, .017f, .012f, ink);
                         for (int j = 0; j < 2; j++)
                             Rod(eye - Up * (.057f + j * .042f), eye + r * side * .073f - f * .039f - Up * (.04f + j * .043f), .019f, .014f, j == 0 ? dye : pale);
@@ -5339,8 +5427,8 @@ void main(){
                 }
                 if (near)
                 {
-                    Oval(h + f * .203f - Up * .031f, f, .04f, .061f, .049f, skin);
-                    Oval(h + f * .187f - Up * .113f, f, .055f, .014f + .013f * thrust, .021f, ink);
+                    Oval(h + f * .245f - Up * .043f, f, .041f, .06f, .046f, skin);
+                    Oval(h + f * .238f - Up * .122f, f, .064f, .018f + .013f * thrust, .022f, ink);
                     for (int j = -3; j <= 3; j++)
                         Rock(chest + f * (.248f * build - .007f * j * j) + r * .058f * j - Up * (.164f - .035f * Abs(j)), .032f, j == 0 ? dye : pale);
                 }
@@ -5508,24 +5596,23 @@ void main(){
             bool dragon = m.Kind == 9;
             float warn = Sat(m.Wind / (dragon ? 1.52f : 1.04f)), swing = Sin(m.Pounce * PI);
             float walk = m.Motion * Sin(m.Stride), breath = Sin(time * 2.6f + q.X);
-            Color bone = Shade(0xffdfae, q), black = C(0x191428), spark = C(m.Wind > 0 ? 0xff5423 : 0xffb52b);
+            Color bone = Shade(0xffdfae, q), spark = C(m.Wind > 0 ? 0xff5423 : 0xffb52b);
             Shadow(a, dragon ? 2.5f : 1.48f);
             if (!dragon)
             {
                 Color moss = Shade(0x617b48, q), stone = Shade(0x48515a, q), skin = Shade(0x7d9773, q);
                 P b = a + Up * (2.12f + .073f * breath + .156f * Abs(walk) - .37f * swing) + f * .34f * swing;
-                Oval(b, f, 1.12f, 1.39f, .94f, skin);
+                CharacterPart(ShellMesh, b, f, 1.12f, 1.32f, .94f, skin);
                 Rod(b - Up * 1.13f, b - Up * .64f, 1.09f, 1.04f, Shade(0x5e3b2b, q));
                 Rod(b - Up * .77f, b - Up * .56f, 1.12f, 1.12f, stone);
                 P h = b + Up * .99f + f * .716f;
-                Oval(h, f, .751f, .72f, .62f, moss);
+                CharacterPart(HelmetMesh, h, f, .83f, .75f, .66f, moss);
                 Oval(h + f * .45f - Up * .23f, f, .57f, .34f, .364f, skin);
                 Oval(h + f * .68f + Up * .056f, f, .259f, .187f, .214f, moss);
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    P eye = h + r * side * .293f + f * .557f + Up * .172f;
-                    Rock(eye, .147f, black);
-                    Rock(eye + f * .061f, .102f, spark);
+                    P eye = h + r * side * .32f + f * .637f + Up * .175f;
+                    Lens(eye, f, .215f, side < 0 ? spark : Shade(0xffeab3, q), .82f, -.19f * side);
                     Rod(eye + Up * .078f - r * side * .153f, eye + Up * .213f + r * side * .293f, .098f, .14f, stone);
                     P tooth = h + f * .68f - Up * .317f + r * side * .37f;
                     Rod(tooth, tooth + Up * .37f + r * side * .081f, .127f, .007f, bone);
@@ -5561,11 +5648,11 @@ void main(){
                 Color hide = Shade(0x8c293a, q), scale = Shade(0x39263f, q), wing = Shade(0xdf583a, q);
                 float flap = Sin(time * 4.8f), rise = 2.79f + .46f * flap - .98f * swing;
                 P b = a + Up * rise;
-                Oval(b, f, 1.05f, .89f, 1.94f, hide);
+                CharacterPart(ShellMesh, b, f, 1.13f, .92f, 1.92f, hide);
                 Oval(b - Up * .46f + f * .26f, f, .82f, .62f, 1.54f, Shade(0xe4a158, q));
                 P neck = b + f * 1.36f, head = neck + f * 1.46f + Up * (.46f + warn * .7f);
                 Rod(neck, head, .739f, .485f, hide);
-                Rock(head, .71f, hide);
+                CharacterPart(HelmetMesh, head, f, .82f, .75f, .72f, hide);
                 Oval(head + f * .65f - Up * .11f, f, .49f, .31f, .69f, hide);
                 Oval(head + f * .63f - Up * (.39f + .32f * swing), f, .45f, .152f, .635f, scale);
                 P tail = b - f * 1.32f;
@@ -5578,9 +5665,8 @@ void main(){
                 }
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    P eye = head + r * side * .476f + f * .494f + Up * .15f;
-                    Rock(eye, .191f, spark);
-                    Oval(eye + f * .141f, f, .045f, .149f, .051f, black);
+                    P eye = head + r * side * .49f + f * .645f + Up * .215f;
+                    Lens(eye, f, .245f, spark, .8f + .2f * warn, -.13f * side);
                     P horn = head + Up * .4f + r * side * .43f;
                     Rod(horn, horn + Up * .73f - f * .947f + r * side * .34f, .206f, .004f, bone);
                     for (int j = 0; j < 4; j++)
@@ -5654,20 +5740,18 @@ void main(){
             float recoil = Sat(m.Stun * 3);
             P body = root + Up * k * (.88f + .035f * Sin(time * 4 + q.X) + .073f * m.Motion * Abs(Sin(m.Stride)) - .125f * wind - .25f * recoil)
                 + f * k * (.28f * leap - .19f * wind) - right * .092f * Sin(m.Stride) * m.Motion;
-            Oval(body, f, .491f * k, .52f * k, .768f * k, fur);
+            CharacterPart(ShellMesh, body, f, .486f * k, .505f * k, .76f * k, fur);
             Color muzzle = Shade(m.Kind == 0 ? 0xffcd86 : 0x211e36, q);
             Oval(body - f * .693f * k + Up * .166f * k, f, .124f * k, .173f * k, .156f * k, muzzle);
             P head = body + (f * (.61f + .17f * leap) + Up * (.3f + .37f * wind - .18f * leap + .052f * Sin(m.Stride) * m.Motion) + right * .067f * Sin(time * 2.7f)) * k;
-            Oval(head, f, .48f * k, .472f * k, .445f * k, fur);
+            CharacterPart(HelmetMesh, head, f, .54f * k, .47f * k, .464f * k, fur);
             Oval(head + (f * .374f - Up * .131f) * k, f, .242f * k, .18f * k, .151f * k, muzzle);
             Oval(head + (f * .51f - Up * .066f) * k, f, .097f * k, .068f * k, .05f * k, C(0x231e35));
             for (int i = -1; i <= 1; i += 2)
             {
-                P eye = head + (f * .375f + right * .196f * i + Up * .067f) * k;
-                Rock(eye, .132f * k, C(0x241e31));
-                Rock(eye + f * .03f * k, .118f * k, m.Kind == 0 ? C(0xffefd8) : glow);
-                Rock(eye + f * .116f * k, .065f * k, C(0x1f192c));
-                Rock(eye + (f * .167f + Up * .031f) * k, .022f * k, C(White));
+                P eye = head + (f * .447f + right * .219f * i + Up * .088f) * k;
+                Lens(eye, f, (i == -1 && m.Kind == 2 ? .178f : .154f) * k,
+                    m.Kind == 0 ? C(0xffefd8) : glow, .91f + .09f * leap, -.18f * i);
                 P ear = head + (right * i * .442f + Up * .228f) * k;
                 Oval(ear, f, .156f * k, .18f * k, .09f * k, fur);
                 Oval(ear + f * .058f * k, f, .096f * k, .12f * k, .054f * k, m.Kind == 0 ? C(0xff9273) : glow);
@@ -5760,13 +5844,13 @@ void main(){
             a += Up * (motion * .061f * Abs(Cos(p.Walk)) - .089f * prep) + r * (motion * .034f * Sin(p.Walk)) + f * .105f * attack;
             P shoulder = a + Up * (1.17f + .027f * Sin(time * 4 + q.X)) + f * (pose == 3 ? .45f : 0);
             P core = shoulder - Up * .276f;
-            Oval(core - f * .275f, f, .326f, .371f, .205f, pants);
-            Oval(core, f, .374f, .431f, .32f, p.Bag[13] > 0 ? Shade(0x91a7bc, q) : shirt);
+            CharacterPart(ShellMesh, core - f * .275f, f, .326f, .371f, .205f, pants);
+            CharacterPart(ShellMesh, core, f, .388f, .449f, .34f, p.Bag[13] > 0 ? Shade(0x91a7bc, q) : shirt);
             if (p.Wears(3) || p.Wears(4))
             {
                 bool fire = p.Wears(3);
                 Color metal = C(fire ? 0x863538 : 0x243b69), rim = C(fire ? 0xff9f30 : 0x4af2ed);
-                Oval(core, f, .406f, .452f, .338f, metal);
+                CharacterPart(ShellMesh, core, f, .414f, .457f, .359f, metal);
                 for (int side = -1; side <= 1; side += 2)
                 {
                     P pad = shoulder + r * side * .357f;
@@ -5793,7 +5877,7 @@ void main(){
                     boot += Up * (.29f - .3f * Sin(time * 7));
                 boot += Up * (.102f * Max(0, i * Cos(p.Walk)) * motion + (p.Y > .16f ? .104f : 0));
                 Limb(a + Up * .75f + r * i * .155f, boot, f, .71f, .143f, pants, pants);
-                Oval(boot + f * .072f, f, .166f, .144f, .232f, pants);
+                CharacterPart(ShellMesh, boot + f * .072f, f, .171f, .143f, .241f, pants);
                 Rod(boot + Up * .114f, boot + Up * .196f, .152f, .136f, shirt);
 
                 P g = pose < 0 ? new P(0, 0, -step) : Gesture(pose, time, i) * Sat(p.Anim * 4) * Sat((3.5f - p.Anim) * 5);
@@ -5891,13 +5975,9 @@ void main(){
                 Rod(sleeve, hand, .098f, .063f, coat);
                 Rod(P.Lerp(sleeve, hand, .62f), P.Lerp(sleeve, hand, .8f), .083f, .076f, glove);
                 Rod(P.Lerp(sleeve, hand, .68f), P.Lerp(sleeve, hand, .733f), .084f, .082f, C(Gold));
-                Rock(hand, .08f, glove);
-                for (int j = -1; j <= 1; j++)
-                {
-                    P knuckle = hand + u * .049f + look * (j * .036f) - r * i * .026f;
-                    Rock(knuckle, .034f, Shade(0x514b67, me.Pos));
-                    Rock(knuckle + u * .025f, .016f, coat);
-                }
+                P handFacing = Flat(Unit(new V(look.X, look.Z)));
+                CharacterPart(ShellMesh, hand, handFacing, .081f, .075f, .097f, glove);
+                CharacterPart(HelmetMesh, hand + u * .048f - r * i * .025f, handFacing, .058f, .033f, .074f, coat);
                 Rock(hand - r * i * .065f + u * .012f, .039f, glove);
                 if (i < 0)
                 {
