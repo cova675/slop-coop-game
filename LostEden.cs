@@ -1584,7 +1584,7 @@ class Eden
             }
             Array.Resize(ref p.Bag, Items.Length);
             p.Job = 0;
-            p.Effort = 0;
+            p.Effort = p.StrikeWind = 0;
             p.Hue = Math.Clamp(hue, 0, 5);
             p.Hat = Math.Clamp(hat, 0, 3);
             p.Cmd = new()
