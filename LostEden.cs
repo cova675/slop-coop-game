@@ -178,11 +178,17 @@ class Eden
     {
         public V Pos; public int Id, Style; public float Ready; public bool Beaten;
         public int Noise;
-        float Phase => Noise % 87 + Id % 77;
-        public float Bend(float y) => (6 * Sin(y * .099f + Phase) + 2.3f * Cos(y * .185f + Phase)) * (Id == 2 ? .4f + .6f * Sat(Abs(y) / 12) : 1);
+        float Phase => PhaseAt(Noise, Id);
+        static float PhaseAt(int noise, int id) => noise % 87 + id % 77;
+        static float Bend(float y, float phase, int id) => (6 * Sin(y * .099f + phase) + 2.3f * Cos(y * .185f + phase)) * (id == 2 ? .4f + .6f * Sat(Abs(y) / 12) : 1);
+        public float Bend(float y) => Bend(y, Phase, Id);
         public V Spine(float y) => Pos + new V(Bend(ClampY(y)), y);
-        public V Mouth => Spine(23);
+        public V Mouth => MouthAt(Pos, Noise, Id);
+        public static V MouthAt(V pos, int noise, int id) => pos + new V(Bend(23, PhaseAt(noise, id), id), 23);
         public V Altar => Spine(-22);
+        public int OpenedChests;
+        public V Chest(int i) => Spine(i == 0 ? 9 : -14) + new V(i == 0 ? 2 : -3, 0);
+        public bool ChestOpened(int i) => (OpenedChests & (1 << i)) != 0;
         public float Field(V q)
         {
             V t = q - Pos;
@@ -254,7 +260,8 @@ class Eden
         }
         public int Blade => Weapon != 0 ? 0 : Wears(1) ? 1 : Wears(2) ? 2 : 0;
         public bool Wears(int id) => Gear.Any(g => g.Unique == id && Equipped[g.Slot] == g.Id);
-        public float Mitigation => (Hp < .4f * MaxHp && Wears(4) ? .65f : 1) * (Bag[13] > 0 ? .65f : 1) * Max(.35f, 1 - Bonus(1) * .01f);
+        public float Mitigation => Max(.48f, (Hp < .4f * MaxHp && Wears(4) ? .76f : 1)
+            * (Bag[13] > 0 ? .77f : 1) * Max(.65f, 1 - Bonus(1) * .008f));
         public void Sound(int id)
         {
             AudioId++;
@@ -275,7 +282,7 @@ class Eden
             }
             if (unique != 0)
                 g.Roll[main] += 8;
-            if (Gear.Count >= 18)
+            if (Gear.Count >= GearLimit)
             {
                 var worst = Gear.Where(t => Equipped[t.Slot] != t.Id && t.Unique == 0).MinBy(t => t.Grade * 100 + t.Rank + t.Tune * 5)!;
                 if (worst == null || unique == 0 && (worst.Grade > grade || worst.Grade == grade && worst.Rank + worst.Tune >= g.Rank))
@@ -361,8 +368,33 @@ class Eden
         public string Name = "", Msg = "";
         public int Hue, Hat, Level = 1, Xp, Points, Perks, Weapon, Sharp, Rep, Quest = -1, Need, Amount, Pose;
         public int[] Bag = new int[Items.Length], Stat = new int[8], Skill = new int[8];
+        public const int GearLimit = 12;
+        public static int StackLimit(int item) => item switch
+        {
+            0 or 1 => 16,
+            2 or 3 => 10,
+            4 or 5 or 6 or 7 or 18 => 6,
+            12 => 18,
+            8 or 16 or 17 => int.MaxValue,
+            _ => 1
+        };
+        public int Room(int item) => Math.Max(0, StackLimit(item) - Bag[item]);
+        public int Store(int item, int amount)
+        {
+            int accepted = Math.Min(amount, Room(item));
+            Bag[item] += accepted;
+            return accepted;
+        }
+        public float StrikeWind;
+        public float Mantle;
+        public bool Hauling;
+        [JsonIgnore] public V MantleFrom, MantleTo;
+        [JsonIgnore] public float MantleHeight, CarryPress;
+        [JsonIgnore] public int PendingWeapon, PendingBlade;
+        [JsonIgnore] public bool PendingHeavy;
+        [JsonIgnore] public float PendingCharge;
         public V Pos = Beach, Home = Beach, Mark;
-        public float Hp = 100, Food = 90, Water = 90, St = 100, Cold, Wet, Bleed, Down, Yaw, Pitch, Y, Vy, Wait, Evade, Anim, Swing, Show, Guard, Hold, Talk, Buff, Flash, Noise, Walk;
+        public float Hp = 100, Food = 90, Water = 90, St = 85, Cold, Wet, Bleed, Down, Yaw, Pitch, Y, Vy, Wait, Evade, Anim, Swing, Show, Guard, Hold, Talk, Buff, Flash, Noise, Walk;
         public bool Lamp, Block, Duck, Moving, Ride, Radio;
         public float Battery = 120;
         public bool Swim, Raft, Flying;
@@ -374,7 +406,8 @@ class Eden
         [JsonIgnore] public float LastInput;
         [JsonIgnore] public Input Cmd = new();
         public float MaxHp => 100 + Stat[2] * 12 + Bonus(4);
-        public float MaxSt => 100 + Stat[3] * 10;
+        public float MaxSt => 85 + Stat[3] * 6;
+        public bool GuardAgainst(V from) => Block && St >= 8 && V.Dot(Face, Unit(from - Pos)) >= .5f;
         public V Face => Dir(Yaw);
         public void Tell(string s)
         {
@@ -446,8 +479,10 @@ class Eden
         public int Food = 14, Fort = 2, Rep, Threat;
         public List<Villager> People = [];
     }
+    enum Routine { Rest, Gather, Deliver, Patrol, Meet, Chase }
     class Villager
     {
+        public Routine Goal;
         public string Name = ""; public V Pos; public int Cargo, Age; public bool Elite, Trained; public bool Hunting, Moving; public int Hp = 60; public float Yaw, Wind, Cool, Rest, Motion, Phase, Recoil;
     }
     class Hut
@@ -457,6 +492,13 @@ class Eden
     class Drop
     {
         public V Pos; public int[] Bag = new int[Items.Length]; public int Xp;
+    }
+    class CarryProp
+    {
+        public V Pos, Drift;
+        public float Y, Fall, Yaw;
+        public int Kind;
+        public string Holder = "";
     }
     record struct Node(int Id, V Pos, int Type);
     record Falling(V Pos, V Direction, float At, float Height);
@@ -747,7 +789,7 @@ class Eden
                 if (Near(v.Pos, 375))
                     continue;
                 Vaults.RemoveAt(i);
-                if (v.Ready > Time)
+                if (v.Ready > Time || v.OpenedChests != 0)
                     Deep.Add(v);
             }
             void Cavern(int id, V q)
@@ -773,6 +815,17 @@ class Eden
             return null;
         }
         public Vault? Shrine(V q) => Vaults.Find(v => v.Id != 2 && D(v.Altar, q) < 3.2f);
+        public V CaveMouth(Plot hole) => Vault.MouthAt(hole.Pos, Seed, hole.Id);
+        public (Vault Cave, int Index)? ChestNear(V pos)
+        {
+            var cave = Inside(pos);
+            if (cave == null || cave.Id == 2)
+                return null;
+            for (int i = 0; i < 2; i++)
+                if (D(pos, cave.Chest(i)) < 2.4f)
+                    return (cave, i);
+            return null;
+        }
         void VaultTick()
         {
             foreach (var v in Vaults)
@@ -798,7 +851,7 @@ class Eden
                 p.Tell("Победите хранителя пещеры");
                 return;
             }
-            if (Party.Any(o => o.Down <= 0 && v.Contains(o.Pos) && o.Gear.Count >= 18 && !o.Gear.Any(g => g.Unique == 0 && o.Equipped[g.Slot] != g.Id)))
+            if (Party.Any(o => o.Down <= 0 && v.Contains(o.Pos) && o.Gear.Count >= Player.GearLimit && !o.Gear.Any(g => g.Unique == 0 && o.Equipped[g.Slot] != g.Id)))
             {
                 p.Tell("Освободите место для реликвии в группе • I");
                 return;
@@ -920,17 +973,19 @@ class Eden
                         bool inZone = dragon ? diff.Length() < 22 && (diff.Length() < 3 || V.Dot(Unit(diff), Dir(m.Yaw)) > .913f) : diff.Length() < 5.4f;
                         if (!inZone)
                             continue;
-                        if (o.Block && o.Guard < .26f)
+                        bool covered = !dragon && o.GuardAgainst(m.Pos);
+                        if (covered && o.Guard < .16f)
                         {
-                            m.Stun = 1.5f;
-                            o.Sound(3);
+                            o.St -= 8;
+                            m.Stun = 1.2f;
+                            o.Sound(12);
                             continue;
                         }
-                        o.Hp -= (dragon ? o.Wears(3) ? 13.65f : 39 : 31) * (.45f + .275f * Mode) * o.Mitigation * (o.Block ? .36f : 1);
+                        o.Hp -= (dragon ? o.Wears(3) ? 13.65f : 39 : 31) * (.45f + .275f * Mode) * o.Mitigation * (covered ? .47f : 1);
                         o.Flash = .32f;
                         o.Sound(dragon ? 8 : 7);
-                        if (o.Block)
-                            o.St = Max(0, o.St - 23);
+                        if (covered)
+                            o.St = Max(0, o.St - 25);
                         if (o.Hp <= 0)
                         {
                             o.Hp = 0;
@@ -955,7 +1010,7 @@ class Eden
             V next = m.Pos + to * dt * (dragon ? 7.2f : 3.65f);
             if (m.VaultId > 0 && D(next, m.Home) > 34)
                 return;
-            if (!Solid(next) && Land(next) > 0 && (!dragon || Inside(next) == null))
+            if (!Solid(next) && !BodyBlocked(m.Pos, next, mob: m) && Land(next) > 0 && (!dragon || Inside(next) == null))
                 m.Pos = next;
         }
 
@@ -967,6 +1022,7 @@ class Eden
         public List<Mob> Mobs = [];
         public List<Hut> Huts = [];
         public List<Drop> Drops = [];
+        public List<CarryProp> Props = [];
         public List<Falling> FallingTrees = [];
         public Dictionary<int, float> Progress = [];
         public const float Chase = 6;
@@ -975,11 +1031,31 @@ class Eden
         public float Duration(Node n) => Tool(n) == 10 ? 3.2f : 4.2f;
 
         // Хост начисляет добычу один раз. Несколько игроков продвигают общий таймер.
+        void Loot(Player p, int item, int amount)
+        {
+            int excess = amount - p.Store(item, amount);
+            if (excess <= 0)
+                return;
+            var pile = Drops.FirstOrDefault(d => d.Xp == 0 && D(d.Pos, p.Pos) < 1.5f);
+            if (pile == null)
+            {
+                pile = new Drop { Pos = p.Pos };
+                Drops.Add(pile);
+            }
+            pile.Bag[item] += excess;
+        }
+        bool HasRoom(Player p, int item, int amount)
+        {
+            if (p.Room(item) >= amount)
+                return true;
+            p.Tell("Нет места • " + Items[item]);
+            return false;
+        }
         void Work(Player p, float dt)
         {
             p.Job = 0;
             p.Effort = 0;
-            if (!p.Cmd.Work || p.Swim || p.Raft || p.Y > 0 || p.Down > 0 || p.Block || p.Wait > 0 ||
+            if (!p.Cmd.Work || p.Hauling || p.CarryPress > 0 || p.Swim || p.Raft || p.Y > 0 || p.Down > 0 || p.Block || p.Wait > 0 ||
                 p.Cmd.Charge || p.Bite > 0 || Time - p.LastInput > .4f || Nearby(p) is not Node target)
                 return;
             int tool = Tool(target);
@@ -1007,11 +1083,11 @@ class Eden
             if (tool == 10)
                 FallingTrees.Add(new(target.Pos, p.Face, Time, TreeHeight(target)));
             int amount = tool == 10 ? (Zone(target.Pos) == 2 ? 8 : 6) : (Zone(target.Pos) is 3 or 4 ? 7 : 5);
-            p.Bag[target.Type] += amount;
+            Loot(p, target.Type, amount);
             bool fruit = tool == 10 && Species(target) == 2;
             if (fruit)
             {
-                p.Bag[2] += 3;
+                Loot(p, 2, 3);
                 p.Gain(3);
             }
             foreach (var o in Party.Where(o => o.Job == target.Id))
@@ -1174,7 +1250,7 @@ class Eden
             camp.Pursue = 24;
             bool covered = hit.Elite && camp.People.Skip(1).Take(4).Count(g => g.Rest <= 0 && D(hit.Pos, g.Pos) < 12) >= 2;
             bool flank = Party.Any(o => o != p && !o.Flying && o.Down <= 0 && D(o.Pos, hit.Pos) < 18);
-            int strike = p.Damage((heavy ? 2 : 1) * ((p.Blade > 0 ? 33 : p.Weapon == 0 ? 12 : 24) + p.Stat[0] * 2 + p.Sharp * 4));
+            int strike = p.Damage((int)AttackPower(p, heavy));
             if (covered && !flank)
             {
                 strike = Math.Max(1, strike / 4);
@@ -1200,6 +1276,53 @@ class Eden
             }
             return true;
         }
+        V Destination(Site s, Villager n, int i)
+        {
+            float hour = (Hour + 24 + (i % 5 - 2) * .45f) % 24;
+            n.Goal = n.Cargo > 0 ? Routine.Deliver
+                : hour < 6 || hour >= 22 ? Routine.Rest
+                : i < 5 ? Routine.Patrol
+                : hour < 17 && s.Food < 24 ? Routine.Gather : Routine.Meet;
+            n.Hunting = n.Goal == Routine.Gather;
+            return n.Goal switch
+            {
+                Routine.Gather => Gather(s, i),
+                Routine.Deliver => s.Pos + Dir(i * 2.4f) * 2.8f,
+                Routine.Patrol => s.Pos + Dir(i * Tau / 5 + Floor(hour / 2) * Tau / 5) * 11,
+                Routine.Meet => s.Pos + Dir(i * 2.4f) * 3.8f,
+                _ => Post(s, i)
+            };
+        }
+        public bool TrunkBetween(V from, V to)
+        {
+            V ray = to - from;
+            float length = ray.Length();
+            if (length < .6f)
+                return false;
+            V dir = ray / length;
+            for (float sample = Math.Min(2, length * .5f); sample < length; sample += 4)
+                foreach (var node in Nodes(from + dir * sample, 1))
+                {
+                    if (node.Type != 0 || Tool(node) != 10)
+                        continue;
+                    float along = V.Dot(node.Pos - from, dir);
+                    if (along > .22f && along < length - .19f
+                        && V.DistanceSquared(node.Pos, from + dir * along) < .42f * .42f)
+                        return true;
+                }
+            return false;
+        }
+        bool Detect(Player p, V observer, float yaw, float range)
+        {
+            V delta = p.Pos - observer;
+            float distance = delta.Length();
+            bool loud = p.Noise > 0 || p.Moving && !p.Duck || Hear && p.Talk > 0;
+            if (loud && distance < range * .68f)
+                return true;
+            float sight = p.Duck ? range * (p.Lamp ? .82f : Night ? .37f : .56f) / (1 + p.Skill[6] * .12f) : range;
+            return distance < sight && (distance < 3 || V.Dot(Unit(delta), Dir(yaw)) > .2f)
+                && ClearPath(observer, p.Pos) && !TrunkBetween(observer, p.Pos);
+        }
         void Patrol(float dt)
         {
             foreach (var s in Sites)
@@ -1210,7 +1333,9 @@ class Eden
                 Player? foe = null;
                 if (near && Enemy(s) && Mode > 0)
                 {
-                    foe = Party.Where(o => !o.Flying && o.Down <= 0 && o.Hp > 0 && D(s.Pos, o.Pos) < (s.Pursue > 0 ? 166 : o.Duck ? 26 : 49))
+                    foe = Party.Where(o => !o.Flying && o.Down <= 0 && o.Hp > 0 && D(s.Pos, o.Pos) < (s.Pursue > 0 ? 166 : 49)
+                            && (s.Pursue > 0 || s.People.Take(5).Any(g => g.Rest <= 0 &&
+                                (o.Duck ? Detect(o, g.Pos, g.Yaw, 38) : !TrunkBetween(g.Pos, o.Pos)))))
                         .MinBy(o => D(o.Pos, s.Pos));
                     if (foe != null && (D(s.Pos, foe.Pos) < 49 || s.People.Take(5).Any(g => g.Rest <= 0 && D(g.Pos, foe.Pos) < 20)))
                     {
@@ -1253,7 +1378,9 @@ class Eden
                     n.Phase += dt * n.Motion * (n.Moving && foe != null && i < 5 ? 11.8f : 6.5f);
                     n.Cool -= dt;
                     bool chase = foe != null && i < 5;
-                    V aim = chase ? foe!.Pos : n.Hunting ? Gather(s, i) : home;
+                    V aim = chase ? foe!.Pos : Destination(s, n, i);
+                    if (chase)
+                        n.Goal = Routine.Chase;
                     if (chase && i > 0 && D(n.Pos, aim) > 5)
                     {
                         V heading = Unit(foe!.Drift);
@@ -1273,7 +1400,7 @@ class Eden
                     if (!chase)
                     {
                         var visitor = Party.FirstOrDefault(o => D(o.Pos, n.Pos) < 5 && !o.Flying);
-                        if (visitor != null)
+                        if (visitor != null && n.Goal == Routine.Meet)
                         {
                             facing = Unit(visitor.Pos - n.Pos);
                             d = 0;
@@ -1287,7 +1414,7 @@ class Eden
                         if (closing.Length() > 1.4f)
                         {
                             V lunge = n.Pos + Unit(closing) * Min(closing.Length() - 1.4f, dt * (n.Elite ? 9.8f : 8.1f));
-                            if (!Solid(lunge) && Land(lunge) > .05f)
+                            if (!Solid(lunge) && !BodyBlocked(n.Pos, lunge, resident: n) && Land(lunge) > .05f)
                             {
                                 n.Pos = lunge;
                                 n.Moving = true;
@@ -1300,20 +1427,23 @@ class Eden
                             var o = foe!;
                             if (D(o.Pos, n.Pos) > 3.35f || o.Immune || o.Evade > 0 || !ClearPath(n.Pos, o.Pos))
                                 continue;
-                            if (o.Block && o.Guard < .26f)
+                            bool covered = o.GuardAgainst(n.Pos);
+                            if (covered && o.Guard < .16f)
                             {
-                                n.Cool = 3;
+                                o.St -= 8;
+                                n.Cool = 2.5f;
+                                o.Sound(12);
                                 continue;
                             }
-                            o.Hp -= (n.Elite ? 46 : 24) * (.45f + .275f * Mode) * o.Mitigation * (o.Block ? .3f : 1);
-                            if (!o.Block)
+                            o.Hp -= (n.Elite ? 46 : 24) * (.45f + .275f * Mode) * o.Mitigation * (covered ? .48f : 1);
+                            if (!covered)
                             {
                                 o.Hobbled = 1.65f;
                                 o.St = Max(0, o.St - 15);
                             }
                             o.Flash = .23f;
-                            if (o.Block)
-                                o.St = Max(0, o.St - 12);
+                            if (covered)
+                                o.St = Max(0, o.St - 16);
                             if (o.Hp <= 0)
                             {
                                 o.Hp = 0;
@@ -1332,16 +1462,17 @@ class Eden
                         continue;
                     float step = Min(d, dt * (chase ? (n.Elite ? 11.6f : 9.65f) : 1.75f));
                     V next = n.Pos + dir * step;
-                    if (Solid(next))
+                    bool Blocked(V q) => Solid(q) || BodyBlocked(n.Pos, q, resident: n);
+                    if (Blocked(next))
                     {
                         V side = new(-dir.Y, dir.X);
                         if (i % 2 == 0)
                             side = -side;
                         next = n.Pos + side * step;
-                        if (Solid(next))
+                        if (Blocked(next))
                             next = n.Pos - side * step;
                     }
-                    if (!Solid(next) && Land(next) > .05f)
+                    if (!Blocked(next) && Land(next) > .05f)
                     {
                         n.Pos = next;
                         n.Moving = true;
@@ -1383,11 +1514,18 @@ class Eden
                         m.Cool = 2;
                         if (d < 2.6f && !p.Immune && p.Evade <= 0 && ClearPath(m.Pos, p.Pos))
                         {
-                            if (p.Block && p.Guard < .26f)
-                                m.Stun = 1.5f;
+                            bool covered = p.GuardAgainst(m.Pos);
+                            if (covered && p.Guard < .16f)
+                            {
+                                p.St -= 8;
+                                m.Stun = 1.2f;
+                                p.Sound(12);
+                            }
                             else
                             {
-                                p.Hp -= 13 * (p.Block ? .25f : 1) * p.Mitigation;
+                                if (covered)
+                                    p.St = Max(0, p.St - 13);
+                                p.Hp -= 13 * (covered ? .45f : 1) * p.Mitigation;
                                 p.Flash = .23f;
                             }
                         }
@@ -1416,7 +1554,7 @@ class Eden
             V dir = Unit(goal - m.Pos);
             m.Yaw = Atan2(dir.X, -dir.Y);
             V q = m.Pos + dir * dt * speed;
-            m.Running = speed > 0 && !Solid(q) && Land(q) > .05f;
+            m.Running = speed > 0 && !Solid(q) && !BodyBlocked(m.Pos, q, mob: m) && Land(q) > .05f;
             if (m.Running)
                 m.Pos = q;
         }
@@ -1481,7 +1619,8 @@ class Eden
             }
             Array.Resize(ref p.Bag, Items.Length);
             p.Job = 0;
-            p.Effort = 0;
+            p.Effort = p.StrikeWind = p.Mantle = p.CarryPress = 0;
+            p.Hauling = false;
             p.Hue = Math.Clamp(hue, 0, 5);
             p.Hat = Math.Clamp(hat, 0, 3);
             p.Cmd = new()
@@ -1686,11 +1825,251 @@ class Eden
                 if (!Cut.ContainsKey(-1 - i))
                     yield return new(-1 - i, Beach + new V(-2.5f + i, -2 - Abs(i - 2) * .48f), new[] { 0, 3, 0, 1, 2, 1 }[i]);
         }
+        public static V ShoreGap => Beach + new V(10, -15);
+        public IEnumerable<V> CrawlGaps()
+        {
+            yield return ShoreGap;
+            foreach (var cave in Vaults)
+                if (cave.Id != 2)
+                    yield return cave.Spine(5);
+        }
+        public bool LowClearance(V pos)
+        {
+            foreach (V gap in CrawlGaps())
+            {
+                V offset = V.Abs(pos - gap);
+                if (offset.X < 1.03f && offset.Y < .75f)
+                    return true;
+            }
+            return false;
+        }
+        bool CrawlPier(V pos)
+        {
+            foreach (V gap in CrawlGaps())
+            {
+                V offset = V.Abs(pos - gap);
+                if (offset.X is >= 1.03f and < 1.64f && offset.Y < .76f)
+                    return true;
+            }
+            return false;
+        }
+        bool GapOnPath(V from, V to)
+        {
+            float distance = D(from, to);
+            int steps = Math.Max(1, (int)Ceiling(distance / .38f));
+            for (int i = 1; i <= steps; i++)
+                if (LowClearance(V.Lerp(from, to, i / (float)steps)))
+                    return true;
+            return false;
+        }
+        const float BoulderStep = .99f;
+        float BoulderFloor(V pos)
+        {
+            foreach (var node in Nodes(pos, 1))
+                if (node.Type == 1 && Tool(node) == 21 && V.DistanceSquared(pos, node.Pos) < .78f * .78f)
+                    return Land(node.Pos) + BoulderStep;
+            return float.NegativeInfinity;
+        }
+        bool TryMantle(Player p)
+        {
+            V to = V.Zero;
+            float top = 0, nearest = 2.45f;
+            foreach (var node in Nodes(p.Pos, 1))
+            {
+                V delta = node.Pos - p.Pos;
+                float distance = delta.Length();
+                if (node.Type != 1 || Tool(node) != 21 || distance >= nearest || distance < .79f
+                    || V.Dot(Unit(delta), p.Face) < .65f || !ClearPath(p.Pos, node.Pos) || GapOnPath(p.Pos, node.Pos)
+                    || BodyBlocked(p.Pos, node.Pos, p))
+                    continue;
+                float height = Land(node.Pos) + BoulderStep;
+                float rise = height - (Land(p.Pos) + p.Y);
+                if (rise < .35f || rise > 1.65f)
+                    continue;
+                to = node.Pos;
+                nearest = distance;
+                top = height;
+            }
+            if (nearest >= 2.45f)
+                return false;
+            p.Mantle = .34f;
+            p.MantleFrom = p.Pos;
+            p.MantleTo = to;
+            p.MantleHeight = top;
+            p.Vy = 0;
+            p.St -= 12;
+            p.Tell("Подъём на валун");
+            return true;
+        }
+        public CarryProp? LookProp(Player p)
+        {
+            CarryProp? closest = null;
+            float distance = 3.1f;
+            foreach (var prop in Props)
+            {
+                float gap = D(p.Pos, prop.Pos);
+                if (prop.Holder.Length > 0 || gap >= distance || V.Dot(Unit(prop.Pos - p.Pos), p.Face) < .64f
+                    || !ClearPath(p.Pos, prop.Pos) || TrunkBetween(p.Pos, prop.Pos))
+                    continue;
+                float eye = Land(p.Pos) + p.Y + (p.Duck ? 1.06f : 1.62f);
+                float height = Land(prop.Pos) + prop.Y + .34f;
+                if (Abs(eye + Math.Clamp(Tan(p.Pitch) * gap, -4, 4) - height) > 1.45f)
+                    continue;
+                closest = prop;
+                distance = gap;
+            }
+            return closest;
+        }
+        void SeedProps()
+        {
+            if (Props.Count != 0)
+                return;
+            for (int i = 0; i < 5; i++)
+            {
+                V q = Beach + new V(i % 2 == 0 ? 3.7f + i : -4.5f - i, -8.5f - i * 2.15f);
+                if (Land(q) > -.15f && !Solid(q))
+                    Props.Add(new CarryProp { Pos = q, Kind = i % 3, Yaw = i * .73f });
+            }
+        }
+        void MoveProps(float dt)
+        {
+            foreach (var p in Party)
+            {
+                var carried = Props.Find(prop => prop.Holder.Length > 0 && prop.Holder == p.Name);
+                bool hold = p.Name.Length > 0 && p.Cmd.Work && !p.Flying && !p.Swim && !p.Raft && p.Down <= 0 && p.Mantle <= 0
+                    && Time - p.LastInput < .4f;
+                p.Hauling = carried != null && hold;
+                if (!hold)
+                {
+                    p.CarryPress = 0;
+                    continue;
+                }
+                if (carried != null)
+                    continue;
+                var prop = LookProp(p);
+                p.CarryPress = prop == null ? 0 : p.CarryPress + dt;
+                if (prop != null && p.CarryPress >= .19f)
+                {
+                    prop.Holder = p.Name;
+                    p.Hauling = true;
+                    p.CarryPress = 0;
+                }
+            }
+            foreach (var prop in Props)
+            {
+                Player? owner = prop.Holder.Length == 0 ? null : Party.Find(p => p.Name == prop.Holder && p.Hauling);
+                if (owner != null)
+                {
+                    V target = owner.Pos + owner.Face * 1.38f;
+                    if (D(prop.Pos, owner.Pos) < 3.4f && !Solid(target) && ClearPath(owner.Pos, target)
+                        && ClearPath(prop.Pos, target) && !TrunkBetween(owner.Pos, target) && !GapOnPath(prop.Pos, target))
+                    {
+                        prop.Pos = V.Lerp(prop.Pos, target, Sat(dt * 16));
+                        prop.Y = Max(0, Land(owner.Pos) + owner.Y + (owner.Duck ? .57f : .91f)
+                            + Sin(owner.Pitch) * .63f - Land(prop.Pos));
+                        prop.Yaw = owner.Yaw + PI;
+                        prop.Fall = 0;
+                        prop.Drift = owner.Drift * .3f;
+                        continue;
+                    }
+                    owner.Hauling = false;
+                }
+                prop.Holder = "";
+                if (prop.Y <= 0 && prop.Drift.LengthSquared() < .001f)
+                    continue;
+                V q = prop.Pos + prop.Drift * dt;
+                if (!Solid(q) && !TrunkBetween(prop.Pos, q) && !GapOnPath(prop.Pos, q))
+                {
+                    prop.Y += Land(prop.Pos) - Land(q);
+                    prop.Pos = q;
+                }
+                else
+                    prop.Drift *= -.22f;
+                prop.Fall -= 14 * dt;
+                prop.Y += prop.Fall * dt;
+                if (prop.Y <= 0)
+                {
+                    prop.Y = 0;
+                    prop.Fall = prop.Fall < -1.5f ? -prop.Fall * .25f : 0;
+                    prop.Drift *= Max(0, 1 - 7 * dt);
+                }
+            }
+        }
         public Node? Nearby(Player p) => Nodes(p.Pos, 1).Where(n => D(n.Pos, p.Pos) < 3.35f && V.Dot(Unit(n.Pos - p.Pos), p.Face) > -.15f)
            .OrderBy(n => D(n.Pos, p.Pos + p.Face * 1.4f)).Cast<Node?>().FirstOrDefault();
         public Site? Town(Player p) => Sites.FirstOrDefault(s => D(s.Pos, p.Pos) < 23 || s.People.Any(n => n.Rest <= 0 && D(n.Pos, p.Pos) < 2.8f));
         public Hut? Close(Player p, int k, float radius = 3.5f) => Huts.FirstOrDefault(h => h.Type == k && D(p.Pos, h.Pos) < radius);
         public static V Remnant(V q, int j, int age) => q + Dir(j * Tau / 7 + age * .14f) * (14 + 3 * Sin(j + age));
+        const float PlayerRadius = .38f, ResidentRadius = .46f;
+        static (float Radius, float Height) BodySize(int kind) => kind switch
+        {
+            0 => (.46f, 1.15f),
+            2 or 3 => (.94f, 2.8f),
+            4 => (.22f, .52f),
+            5 => (.48f, .46f),
+            6 => (.44f, .8f),
+            7 => (.78f, 1.1f),
+            8 => (1.2f, 3.8f),
+            9 => (2.45f, 4.2f),
+            _ => (.48f, 1.85f)
+        };
+        static bool CrossesBody(V from, V motion, float motionSquared, V center, float radius)
+        {
+            V offset = from - center;
+            float approach = V.Dot(offset, motion);
+            // Разрешаем выйти из пересечения, если существа появились на одной точке.
+            if (approach >= 0)
+                return false;
+            V nearest = offset + motion * Math.Clamp(-approach / motionSquared, 0, 1);
+            return nearest.LengthSquared() < radius * radius;
+        }
+        public bool BodyBlocked(V from, V to, Player? player = null, Mob? mob = null, Villager? resident = null)
+        {
+            V motion = to - from;
+            float motionSquared = motion.LengthSquared();
+            if (motionSquared < 1e-8f || player?.Flying == true)
+                return false;
+            var (radius, height) = mob != null ? BodySize(mob.Kind) : (player != null ? PlayerRadius : ResidentRadius, 1.7f);
+            foreach (var other in Mobs)
+            {
+                if (other == mob || other.Hp <= 0)
+                    continue;
+                var (otherRadius, otherHeight) = BodySize(other.Kind);
+                if (CrossesBody(from, motion, motionSquared, other.Pos, radius + otherRadius)
+                    && (player == null || player.Y < otherHeight + Land(other.Pos) - Land(from)))
+                    return true;
+            }
+            foreach (var s in Sites)
+            {
+                if (V.DistanceSquared(s.Pos, from) > 200 * 200)
+                    continue;
+                foreach (var other in s.People)
+                    if (other != resident && other.Rest <= 0 && other.Hp > 0
+                        && CrossesBody(from, motion, motionSquared, other.Pos, radius + ResidentRadius)
+                        && (player == null || player.Y < 1.7f + Land(other.Pos) - Land(from)))
+                        return true;
+            }
+            if (player == null)
+                foreach (var other in Party)
+                    if (!other.Flying && other.Down <= 0 && other.Hp > 0
+                        && CrossesBody(from, motion, motionSquared, other.Pos, radius + PlayerRadius)
+                        && other.Y < height + Land(from) - Land(other.Pos))
+                        return true;
+            return false;
+        }
+        V SlidePastBodies(Player player, V to)
+        {
+            V from = player.Pos;
+            if (!BodyBlocked(from, to, player))
+                return to;
+            V alongX = new(to.X, from.Y), alongZ = new(from.X, to.Y);
+            if (Abs(to.X - from.X) < Abs(to.Y - from.Y))
+                (alongX, alongZ) = (alongZ, alongX);
+            foreach (V side in new[] { alongX, alongZ })
+                if (side != from && side.LengthSquared() < 8140f * 8140 && !Solid(side) && !BodyBlocked(from, side, player))
+                    return side;
+            return from;
+        }
         public bool Solid(V q)
         {
             foreach (var vault in Vaults)
@@ -1771,8 +2150,11 @@ class Eden
                 case "jump":
                     if (p.Swim || p.Raft)
                         break;
-                    if (!p.Flying && p.Y == 0 && p.St >= 8)
+                    if (!p.Flying && !p.Hauling && p.Mantle <= 0 && !LowClearance(p.Pos)
+                        && p.Y <= Max(0, BoulderFloor(p.Pos) - Land(p.Pos)) + .02f && p.St >= 8)
                     {
+                        if (p.St >= 12 && TryMantle(p))
+                            break;
                         p.Vy = 5.8f;
                         p.St -= 8;
                     }
@@ -1780,10 +2162,11 @@ class Eden
                 case "roll":
                     if (p.Swim || p.Raft)
                         break;
-                    if (p.St >= 20 && p.Evade <= 0)
+                    if (p.St >= 23 && p.Evade <= 0)
                     {
-                        p.Evade = .34f;
-                        p.St -= 20;
+                        p.StrikeWind = 0;
+                        p.Evade = .28f;
+                        p.St -= 23;
                     }
                     break;
                 case "lamp":
@@ -1856,8 +2239,13 @@ class Eden
                 case "give":
                     if (n >= 0 && n < b.Length && b[n] > 0 && Party.Where(o => o != p && D(o.Pos, p.Pos) < 4).MinBy(o => D(o.Pos, p.Pos)) is Player friend)
                     {
+                        if (!HasRoom(friend, n, 1))
+                        {
+                            p.Tell("Рюкзак товарища заполнен • " + Items[n]);
+                            break;
+                        }
                         b[n]--;
-                        friend.Bag[n]++;
+                        friend.Store(n, 1);
                         friend.Tell(p.Name + " передаёт • " + Items[n]);
                         p.Tell("Передано • " + friend.Name);
                         if (p.Weapon == n && b[n] == 0)
@@ -1921,6 +2309,14 @@ class Eden
                         p.Tell("Выберите свободное место на суше");
                         break;
                     }
+                    int output = r.Count;
+                    if (a == "make")
+                    {
+                        if (!HasRoom(p, r.Product, output))
+                            break;
+                        if (r.Product == 12)
+                            output = (int)Math.Min(p.Room(12), output + p.Stat[4] * 2L);
+                    }
                     b[0] -= wood;
                     b[1] -= r.Stone;
                     b[3] -= r.Herb;
@@ -1934,7 +2330,7 @@ class Eden
                             Timer = n == 0 ? 200 : 0
                         });
                     else
-                        b[r.Product] += r.Count + (r.Product == 12 ? p.Stat[4] * 2 : 0);
+                        p.Store(r.Product, output);
                     p.Gain(12);
                     p.Sound(3);
                     if (a == "make" && r.Product is 9 or 10 or 11 or 13 or 21)
@@ -1969,9 +2365,11 @@ class Eden
                         break;
                     if (n == 0 && b[8] >= Price(p, s) && s.Food > 0)
                     {
+                        if (!HasRoom(p, 5, 1))
+                            break;
                         b[8] -= Price(p, s);
                         s.Food--;
-                        b[5]++;
+                        p.Store(5, 1);
                     }
                     else if (n == 1 && b[4] > 0)
                     {
@@ -2008,8 +2406,10 @@ class Eden
                     }
                     else if (n == 5 && b[8] >= 2)
                     {
+                        if (!HasRoom(p, 6, 3))
+                            break;
                         b[8] -= 2;
-                        b[6] += 3;
+                        p.Store(6, 3);
                     }
                     else
                     {
@@ -2032,6 +2432,29 @@ class Eden
                         p.NextGoal = 2;
                     break;
                 case "interact":
+                    if (p.Hauling || LookProp(p) != null)
+                    {
+                        p.Tell("Удерживайте E • взять предмет");
+                        return;
+                    }
+                    if (ChestNear(p.Pos) is { } chest)
+                    {
+                        if (chest.Cave.ChestOpened(chest.Index))
+                        {
+                            p.Tell("Сундук уже пуст");
+                            return;
+                        }
+                        int stone = 6 + chest.Cave.Style * 2, herbs = 3 + chest.Index, crowns = 5 + chest.Index * 4;
+                        if (!HasRoom(p, 1, stone) || !HasRoom(p, 3, herbs))
+                            return;
+                        chest.Cave.OpenedChests |= 1 << chest.Index;
+                        p.Store(1, stone);
+                        p.Store(3, herbs);
+                        p.Bag[8] += crowns;
+                        p.Sound(13);
+                        p.Tell($"Сундук • камень +{stone}, травы +{herbs}, кроны +{crowns}");
+                        return;
+                    }
                     if (Shrine(p.Pos) is Vault found)
                     {
                         OpenVault(p, found);
@@ -2051,10 +2474,16 @@ class Eden
                     if (drop != null)
                     {
                         for (int i = 0; i < b.Length; i++)
-                            b[i] += drop.Bag[i];
+                            drop.Bag[i] -= p.Store(i, drop.Bag[i]);
                         p.Gain(drop.Xp);
-                        Drops.Remove(drop);
-                        p.Tell("Рюкзак возвращён");
+                        drop.Xp = 0;
+                        if (drop.Bag.All(count => count == 0))
+                        {
+                            Drops.Remove(drop);
+                            p.Tell("Рюкзак возвращён");
+                        }
+                        else
+                            p.Tell("Часть припасов осталась • рюкзак заполнен");
                         return;
                     }
                     if (Nearby(p) is Node node)
@@ -2068,11 +2497,13 @@ class Eden
                                 p.Tell("Смотрите на объект и удерживайте E");
                             return;
                         }
+                        if (!HasRoom(p, node.Type, 1))
+                            return;
                         Cut[node.Id] = Time + 360;
                         int amount = (node.Type == 0 ? 2 : 1) + (Random.Shared.Next(100) < 10 + p.Stat[7] * 3 ? 1 : 0);
                         if (Zone(node.Pos) == 6 && node.Type is 2 or 3)
                             amount++;
-                        b[node.Type] += amount;
+                        amount = p.Store(node.Type, amount);
                         p.Tell(Items[node.Type] + "  +" + amount);
                         p.Noise = 1;
                         p.Gain(6);
@@ -2082,14 +2513,18 @@ class Eden
                     }
                     if (Close(p, 5) != null)
                     {
-                        b[6]++;
+                        if (!HasRoom(p, 6, 1))
+                            return;
+                        p.Store(6, 1);
                         p.Tell("Вода +1");
                         return;
                     }
                     if (Close(p, 4) is Hut farm && farm.Timer > 45)
                     {
+                        if (!HasRoom(p, 2, 5))
+                            return;
                         farm.Timer = 0;
-                        b[2] += 5;
+                        p.Store(2, 5);
                         p.Tell("Урожай +5");
                         return;
                     }
@@ -2108,7 +2543,9 @@ class Eden
                     }
                     if (Land(p.Pos) < .65f && b[14] > 0 && p.Wait <= 0)
                     {
-                        b[4]++;
+                        if (!HasRoom(p, 4, 1))
+                            return;
+                        p.Store(4, 1);
                         p.Wait = 4;
                         p.Tell("Улов • мясо +1");
                         p.Gain(9);
@@ -2120,29 +2557,67 @@ class Eden
         }
         void Strike(Player p, bool heavy)
         {
-            float cost = heavy ? 23 : 10;
-            if (p.Wait > 0 || p.St < cost)
+            float cost = heavy ? 32 : 16;
+            if (p.Wait > 0 || p.StrikeWind > 0 || p.Evade > 0 || p.Block || p.Flying || p.Swim || p.Raft || p.Hauling || p.Mantle > 0)
                 return;
+            if (p.St < cost)
+            {
+                p.Tell("Не хватает сил для удара");
+                return;
+            }
             bool bow = p.Weapon == 11;
             if (bow && p.Bag[12] == 0)
             {
                 p.Tell("Нужны стрелы");
                 return;
             }
+            p.PendingHeavy = heavy;
+            p.PendingCharge = Sat(p.Hold);
+            p.PendingWeapon = p.Weapon;
+            p.PendingBlade = p.Blade;
+            p.StrikeWind = heavy ? .39f : bow ? .23f : .17f;
+            p.Noise = .8f;
+            p.St -= cost;
+            p.Wait = p.StrikeWind + Max(.26f, (heavy ? .58f : bow ? .48f : .37f) - p.Stat[1] * .015f)
+                / (1 + Min(.32f, p.Bonus(3) * .01f));
+        }
+        public void AdvanceStrike(Player p, float dt)
+        {
+            if (p.StrikeWind <= 0)
+                return;
+            bool cancelled = p.Down > 0 || p.Hp <= 0 || p.Flying || p.Swim || p.Raft || p.Flash > 0
+                || p.Weapon != p.PendingWeapon || p.Blade != p.PendingBlade;
+            p.StrikeWind = cancelled ? 0 : Max(0, p.StrikeWind - dt);
+            if (!cancelled && p.StrikeWind == 0)
+                ResolveStrike(p, p.PendingHeavy);
+        }
+        static float AttackPower(Player p, bool heavy)
+        {
+            float power = (p.Weapon switch
+            {
+                9 or 10 or 21 => 20,
+                11 => 20 + p.Skill[1] * 4,
+                _ => p.Blade > 0 ? 26 : 10
+            }) + p.Stat[0] * 1.5f + p.Sharp * 2;
+            return heavy ? power * (1.55f + Min(.35f, p.Skill[0] * .08f) + p.PendingCharge * .32f) : power;
+        }
+        void ResolveStrike(Player p, bool heavy)
+        {
+            bool bow = p.Weapon == 11;
+            if (bow && p.Bag[12] <= 0)
+                return;
             if (bow)
                 p.Bag[12]--;
             p.Noise = 1;
-            p.St -= cost;
             p.Swing = .32f;
-            p.Wait = Max(.23f, (heavy ? .9f : bow ? .72f : .48f) - p.Stat[1] * .023f) / (1 + Min(.65f, p.Bonus(3) * .01f));
-            float reach = bow ? 36 + p.Stat[5] * 4 : p.Weapon == 9 ? 3.9f : p.Blade > 0 ? 3.32f : 2.7f;
+            float reach = bow ? 36 + p.Stat[5] * 4 : p.Weapon == 9 ? 3.3f : p.Blade > 0 ? 2.8f : 2.35f;
             float nearest = reach + 2;
             if (Sites.Any(t => D(t.Pos, p.Pos) < reach + 180))
             {
                 foreach (var mob in Mobs)
                 {
                     float gap = D(mob.Pos, p.Pos);
-                    if (gap < nearest && V.Dot(Unit(mob.Pos - p.Pos), p.Face) >= (bow ? .986f : .55f) && ClearPath(p.Pos, mob.Pos))
+                    if (mob.Hp > 0 && gap < nearest && V.Dot(Unit(mob.Pos - p.Pos), p.Face) >= (bow ? .986f : .55f) && ClearPath(p.Pos, mob.Pos))
                         nearest = gap;
                 }
                 if (HitResident(p, reach, bow, heavy, nearest))
@@ -2152,29 +2627,17 @@ class Eden
             {
                 V diff = m.Pos - p.Pos;
                 float d = diff.Length();
-                if (d > reach + (m.Kind >= 8 ? 1.5f : m.Boss ? 1 : 0) || V.Dot(Unit(diff), p.Face) < (bow ? .986f : .55f))
+                if (m.Hp <= 0 || d > reach + (m.Kind >= 8 ? 1.5f : m.Boss ? 1 : 0) || V.Dot(Unit(diff), p.Face) < (bow ? .986f : .55f))
                     continue;
                 if (bow && Abs(Land(p.Pos) + 1.55f + Tan(p.Pitch) * d - Land(m.Pos) - (m.Kind >= 8 ? 2.45f : m.Boss ? 2 : 1)) > (m.Kind >= 8 ? 2.8f : m.Boss ? 2.2f : 1.35f))
                     continue;
-                bool blocked = false;
-                for (float i = .5f; i < d; i += .5f)
-                    if (Solid(p.Pos + Unit(diff) * i))
-                        blocked = true;
-                if (blocked)
+                if (!ClearPath(p.Pos, m.Pos))
                     continue;
-                float power = (p.Weapon switch
-                {
-                    9 => 20,
-                    10 => 26,
-                    11 => 24 + p.Skill[1] * 7,
-                    _ => p.Blade > 0 ? 33 : 12
-                }) + p.Stat[0] * 2 + p.Sharp * 4;
-                if (heavy)
-                    power *= 1.6f + p.Skill[0] * .25f + Min(1, p.Hold) * .65f;
-                if (m.Stun > 0 || p.Y > .4f || V.Dot(Dir(m.Yaw), Unit(diff)) > .7f)
-                    power *= 1.45f;
+                float power = AttackPower(p, heavy);
+                if (m.Stun > 0 || p.Duck && m.Alert <= 0 && V.Dot(Dir(m.Yaw), Unit(diff)) > .7f)
+                    power *= 1.3f;
                 if (p.Buff > 0)
-                    power *= 1.35f;
+                    power *= 1.2f;
                 bool hunt = m.Kind == 0 || m.Kind is >= 4 and <= 7;
                 V location = m.Pos;
                 power = p.Damage((int)power);
@@ -2185,7 +2648,9 @@ class Eden
                 m.Target = p.Pos;
                 if (!m.Boss && m.Kind < 8)
                 {
-                    m.Pos += Unit(diff) * .45f;
+                    V pushed = m.Pos + Unit(diff) * .45f;
+                    if (!Solid(pushed) && !BodyBlocked(m.Pos, pushed, mob: m))
+                        m.Pos = pushed;
                     if (heavy)
                         m.Stun = .6f;
                 }
@@ -2196,7 +2661,7 @@ class Eden
                 {
                     Mobs.Remove(m);
                     Award(p, m);
-                    p.Bag[4] += m.Kind == 7 ? 4 : m.Kind == 4 ? 1 : 2;
+                    Loot(p, 4, m.Kind == 7 ? 4 : m.Kind == 4 ? 1 : 2);
                     p.Bag[8] += 2;
                     p.Gain(m.Boss ? 240 : 35);
                     if (m.Boss)
@@ -2210,8 +2675,9 @@ class Eden
                         Log("Пал " + Beasts[m.Kind] + ". Получена часть маяка.");
                     }
                 }
-                break;
+                return;
             }
+            p.Tell(bow ? "Стрела прошла мимо" : "Промах");
         }
         void Respawn(Player p)
         {
@@ -2234,7 +2700,9 @@ class Eden
             p.Job = 0;
             p.Swim = p.Raft = false;
             p.Drift = V.Zero;
-            p.Down = p.Bleed = p.Cold = p.Y = p.Vy = 0;
+            p.Down = p.Bleed = p.Cold = p.Y = p.Vy = p.StrikeWind = p.Mantle = p.CarryPress = 0;
+            p.Hauling = false;
+            p.St = p.MaxSt * .7f;
             p.Weapon = 0;
             p.Hp = p.MaxHp;
             p.Food = p.Water = 75;
@@ -2266,7 +2734,7 @@ class Eden
                 p.Pos = Clear(candidate) ? candidate : Beach;
             }
             p.Shore = p.Pos;
-            p.Y = p.Vy = p.Hunt = p.Evade = 0;
+            p.Y = p.Vy = p.Hunt = p.Evade = p.StrikeWind = 0;
             p.Drift = V.Zero;
             p.Flying = p.Raft = p.Swim = p.Duck = p.Ride = false;
         }
@@ -2310,14 +2778,33 @@ class Eden
                 p.Effort = 0;
                 return;
             }
-            p.Duck = c.Crouch;
-            p.Block = c.Block && p.St > 1;
+            if (p.Mantle > 0)
+            {
+                p.Mantle = Max(0, p.Mantle - dt);
+                float progress = 1 - p.Mantle / .34f;
+                float smooth = progress * progress * (3 - 2 * progress);
+                p.Pos = V.Lerp(p.MantleFrom, p.MantleTo, smooth);
+                float start = Land(p.MantleFrom);
+                float height = start + (p.MantleHeight - start) * smooth + .24f * Sin(progress * PI);
+                p.Y = Max(0, height - Land(p.Pos));
+                p.Moving = false;
+                return;
+            }
+            bool squeezing = LowClearance(p.Pos);
+            p.Duck = squeezing || c.Crouch && !p.Ride;
+            if (squeezing)
+                p.Ride = false;
+            p.Block = c.Block && p.St >= 8 && p.StrikeWind <= 0 && p.Evade <= 0 && p.Wait <= .12f;
             p.Guard = p.Block ? p.Guard + dt : 0;
             p.Hold = c.Charge ? Min(1, p.Hold + dt) : 0;
             V dir = Unit(c.Z * p.Face + c.X * Dir(p.Yaw + PI / 2));
             p.Moving = dir != V.Zero;
-            bool sprint = c.Sprint && p.St > 1 && p.Moving;
+            bool sprint = c.Sprint && !p.Hauling && !p.Block && p.StrikeWind <= 0 && !p.Duck && p.St > 1 && p.Moving;
             float speed = (p.Duck ? 2 : sprint ? 8 : p.Block ? 2.5f : 4.7f) + p.Skill[7] * .55f;
+            if (p.StrikeWind > 0 || p.Hauling)
+                speed *= .58f;
+            if (squeezing)
+                speed = Min(speed, 1.52f);
             int zone = Zone(p.Pos);
             bool sea = Land(p.Pos) < -.95f;
             if (sea)
@@ -2339,7 +2826,10 @@ class Eden
                 speed = 0;
             p.Drift = sea ? V.Lerp(p.Drift, dir * speed, Sat(4.7f * dt)) : dir * speed;
             V q = p.Pos + p.Drift * dt;
-            if (q.Length() < 8140 && !Solid(q))
+            bool Fits(V from, V to) => !Solid(to) && !CrawlPier(to)
+                && (p.Duck && !p.Hauling && p.Y < .18f || !GapOnPath(from, to));
+            float oldFloor = Land(p.Pos);
+            if (q.Length() < 8140 && Fits(p.Pos, q))
             {
                 if (!sea)
                 {
@@ -2349,6 +2839,8 @@ class Eden
                         if (tool == 0)
                             continue;
                         float margin = tool == 10 ? .43f : .97f;
+                        if (tool == 21 && oldFloor + p.Y >= Land(n.Pos) + BoulderStep - .17f)
+                            continue;
                         if (D(n.Pos, q) < margin)
                         {
                             V normal = Unit(q - n.Pos);
@@ -2358,9 +2850,10 @@ class Eden
                         }
                     }
                 }
-                if (!Solid(q))
+                q = SlidePastBodies(p, q);
+                if (q != p.Pos && Fits(p.Pos, q))
                 {
-                    float diff = Land(q) - Land(p.Pos);
+                    float diff = Land(q) - oldFloor;
                     if (diff > 1.3f && At(q) is Trace bridge && bridge.Bridge && Abs(q.Y - bridge.Pos.Y) < 2.1f)
                         q = p.Pos;
                     if (diff > dt * speed * 1.1f && diff > .1f)
@@ -2371,19 +2864,22 @@ class Eden
                         p.Flash = .2f;
                     }
                     p.Pos = q;
+                    if (p.Y > 0)
+                        p.Y = Max(0, p.Y + oldFloor - Land(q));
                 }
             }
             if (p.Moving)
                 p.Walk += speed * dt * 2;
             p.Vy -= 15 * dt;
-            p.Y = Max(0, p.Y + p.Vy * dt);
-            if (p.Y == 0)
+            float support = Max(0, BoulderFloor(p.Pos) - Land(p.Pos));
+            p.Y = Max(support, p.Y + p.Vy * dt);
+            if (p.Y <= support)
                 p.Vy = 0;
             Sea(p, dt);
             if (p.Bite > 0)
                 return;
             Work(p, dt);
-            p.St = Math.Clamp(p.St + dt * (p.Job != 0 ? 0 : sprint ? -14 : p.Wait > 0 || p.Block ? 0 : 19), 0, p.MaxSt);
+            p.St = Math.Clamp(p.St + dt * (p.Job != 0 ? 0 : sprint ? -17 : p.Block ? -5 : p.Wait > 0 ? 0 : 14), 0, p.MaxSt);
             bool fire = Close(p, 0, 5)?.Timer > 0, safe = Close(p, 2, 3) != null;
             float scale = Mode == 0 ? .25f : .6f + Mode * .2f;
             p.Food = Max(0, p.Food - dt * scale * (sprint ? .22f : .11f));
@@ -2429,7 +2925,10 @@ class Eden
                 return;
             if (m.Kind >= 8)
             {
-                Giant(m, p, dt, d);
+                if (m.Wind > 0 || (p.Duck
+                    ? Detect(p, m.Pos, m.Yaw, m.Kind == 9 ? 64 : 28)
+                    : d < (m.Kind == 9 ? 64 : 28) && !TrunkBetween(m.Pos, p.Pos)))
+                    Giant(m, p, dt, d);
                 return;
             }
             if (m.Kind >= 4)
@@ -2439,7 +2938,6 @@ class Eden
             }
             bool angry = m.Hp < m.MaxHp / 2;
             float range = m.Boss ? 32 : Night ? 28 : 16;
-            bool loud = p.Noise > 0 || p.Moving && !p.Duck || Hear && p.Talk > 0;
             if (m.Kind == 2)
             {
                 var heard = Party.Where(t => !t.Flying && t.Down <= 0 && D(t.Pos, m.Pos) < range && (t.Noise > 0 || t.Moving && !t.Duck || Hear && t.Talk > 0)).MinBy(t => D(t.Pos, m.Pos));
@@ -2449,7 +2947,7 @@ class Eden
                     m.Alert = 4;
                 }
             }
-            else if (d < range * (loud ? 1 : p.Duck ? .45f / (1 + p.Skill[6]) : .72f))
+            else if (Detect(p, m.Pos, m.Yaw, range))
             {
                 m.Target = m.Kind == 0 ? m.Pos + Unit(m.Pos - p.Pos) * 9 : p.Pos;
                 m.Alert = 3;
@@ -2467,19 +2965,23 @@ class Eden
                 if (m.Wind <= 0)
                 {
                     foreach (var o in Party)
-                        if (D(o.Pos, m.Pos) < reach && o.Down <= 0 && !o.Immune && o.Evade <= 0)
+                        if (D(o.Pos, m.Pos) < reach && o.Down <= 0 && !o.Immune && o.Evade <= 0
+                            && V.Dot(Dir(m.Yaw), Unit(o.Pos - m.Pos)) >= .25f && ClearPath(m.Pos, o.Pos))
                         {
-                            if (o.Block && o.Guard < .26f)
+                            bool covered = o.GuardAgainst(m.Pos);
+                            if (covered && o.Guard < .16f)
                             {
-                                m.Stun = 1.6f;
+                                o.St -= 8;
+                                m.Stun = 1.3f;
+                                o.Sound(12);
                                 o.Tell("Парирование! Контратакуйте");
                                 continue;
                             }
                             float damage = (m.Boss ? 25 : 12) * (.45f + .275f * Mode) * o.Mitigation;
-                            if (o.Block)
+                            if (covered)
                             {
-                                damage *= .4f / (1 + o.Skill[2]);
-                                o.St = Max(0, o.St - 15);
+                                damage *= .52f / (1 + o.Skill[2] * .10f);
+                                o.St = Max(0, o.St - 17);
                             }
                             else if (Random.Shared.Next(6) == 0)
                                 o.Bleed = 9;
@@ -2488,10 +2990,10 @@ class Eden
                         }
                     if (m.Kind == 3)
                     {
-                        foreach (var o in Party.Where(o => D(o.Pos, m.Pos) < reach + 1 && !o.Immune && o.Evade <= 0 && !o.Block))
+                        foreach (var o in Party.Where(o => D(o.Pos, m.Pos) < reach + 1 && !o.Immune && o.Evade <= 0 && !o.GuardAgainst(m.Pos)))
                         {
                             V drift = Unit(o.Pos - m.Pos) * .35f;
-                            for (int i = 0; i < 9 && !Solid(o.Pos + drift); i++)
+                            for (int i = 0; i < 9 && !Solid(o.Pos + drift) && !BodyBlocked(o.Pos, o.Pos + drift, o); i++)
                                 o.Pos += drift;
                         }
                     }
@@ -2517,7 +3019,10 @@ class Eden
             {
                 V q = m.Pos + dir * dt * (m.Alert <= 0 ? 1 : m.Kind == 0 ? 5.5f : angry ? 4.7f : 3.25f);
                 if (!Solid(q) && Land(q) > -1)
-                    m.Pos = q;
+                {
+                    if (!BodyBlocked(m.Pos, q, mob: m))
+                        m.Pos = q;
+                }
                 else if (m.Kind == 1 && m.Cool <= 0 && Huts.FirstOrDefault(h => h.Type == 1 && D(h.Pos, q) < 2) is Hut wall)
                 {
                     wall.Hp -= 15;
@@ -2539,11 +3044,9 @@ class Eden
                 for (int i = 0; i < s.People.Count; i++)
                 {
                     var n = s.People[i];
-                    V home = Post(s, i);
-                    if (n.Rest > 0)
+                    if (n.Rest > 0 || near && n.Goal == Routine.Chase)
                         continue;
-                    n.Hunting = !(Enemy(s) && i < 5) && !Night && n.Cargo == 0 && s.Food < 24;
-                    V aim = n.Hunting ? Gather(s, i) : home;
+                    V aim = Destination(s, n, i);
                     if (!near)
                         n.Pos = aim;
                     if (D(aim, n.Pos) < 1)
@@ -2582,13 +3085,18 @@ class Eden
         {
             Time += dt;
             Stream();
+            SeedProps();
             VaultTick();
             TrialStep();
             foreach (var adventurer in Party)
                 Adventures(adventurer, dt);
             FallingTrees.RemoveAll(f => Time - f.At > 1.3f);
             foreach (var p in Party)
+            {
                 Move(p, dt);
+                AdvanceStrike(p, dt);
+            }
+            MoveProps(dt);
             if (Progress.Count > 0)
                 foreach (int id in Progress.Keys.ToArray())
                     if (!Party.Any(o => o.Job == id))
@@ -3302,7 +3810,7 @@ class Eden
             voices.Clear();
         }
     }
-    static void Test()
+    internal static void Test()
     {
         static void Check(bool ok, string name)
         {
@@ -3310,6 +3818,91 @@ class Eden
                 throw new Exception(name);
             Console.WriteLine("OK " + name);
         }
+        static void TestStrike(World world, Player player, bool heavy = false)
+        {
+            world.Action(player, heavy ? "heavy" : "hit", 0);
+            world.AdvanceStrike(player, 1);
+        }
+
+        var traversal = World.Create(714, 0);
+        var explorer = traversal.Enter("Explorer", 0, 0);
+        var terrainNodes = traversal.Nodes(Beach, 14).Where(n => D(n.Pos, Beach) > 10 && traversal.Land(n.Pos) > 2).ToList();
+        var cover = terrainNodes.First(n => traversal.Tool(n) == 10);
+        V sightFrom = cover.Pos + V.UnitY * 2.2f, sightTo = cover.Pos - V.UnitY * 2.2f;
+        Check(traversal.TrunkBetween(sightFrom, sightTo) && !traversal.TrunkBetween(sightFrom + V.UnitX, sightTo + V.UnitX),
+            "tree trunk blocks the direct sight line");
+        var boulder = terrainNodes.First(n => traversal.Tool(n) == 21);
+        explorer.Pos = boulder.Pos + V.UnitY * 1.55f;
+        traversal.Action(explorer, "jump", 0);
+        Check(explorer.Mantle > 0, "jump next to a boulder starts a mantle");
+        for (int i = 0; i < 9; i++)
+            traversal.Tick(.05f);
+        Check(D(explorer.Pos, boulder.Pos) < .04f && explorer.Y > .85f, "mantle leaves the player standing on the rock");
+        explorer.Pos = World.ShoreGap + V.UnitY * 1.7f;
+        explorer.Y = 0;
+        explorer.Cmd = new Input { Z = 1 };
+        for (int i = 0; i < 22; i++)
+            traversal.Tick(.05f);
+        Check(explorer.Pos.Y > World.ShoreGap.Y + .7f, "standing player cannot pass below the low lintel");
+        explorer.Cmd.Crouch = true;
+        for (int i = 0; i < 32; i++)
+            traversal.Tick(.05f);
+        Check(explorer.Pos.Y < World.ShoreGap.Y - .74f, "crouching player clears the low passage");
+        explorer.Pos = Beach + new V(0, -17);
+        explorer.Cmd = new Input { Work = true };
+        traversal.Props.Clear();
+        var crate = new CarryProp { Pos = explorer.Pos - V.UnitY * 1.35f };
+        traversal.Props.Add(crate);
+        for (int i = 0; i < 6; i++)
+        {
+            explorer.LastInput = traversal.Time;
+            traversal.Tick(.05f);
+        }
+        Check(crate.Holder == explorer.Name && explorer.Hauling && crate.Y > .3f, "holding interaction lifts a world prop");
+        explorer.Cmd.Work = false;
+        for (int i = 0; i < 20; i++)
+            traversal.Tick(.05f);
+        Check(crate.Holder == "" && crate.Y == 0 && !explorer.Hauling, "releasing interaction drops the object back onto the ground");
+
+        var sparring = World.Create(714, 0);
+        V stage = Beach + new V(0, -17);
+        var fighter = new Player { Pos = stage, Block = true };
+        Check(fighter.GuardAgainst(stage - V.UnitY) && !fighter.GuardAgainst(stage + V.UnitY), "guard covers the front only");
+        fighter.Block = false;
+        sparring.Party.Add(fighter);
+        sparring.Spawn(4, stage - V.UnitY * 2);
+        var target = sparring.Mobs.Last();
+        sparring.Action(fighter, "hit", 0);
+        Check(target.Hp == target.MaxHp && fighter.StrikeWind > 0, "damage waits for the windup");
+        target.Pos += V.UnitY * -5;
+        sparring.AdvanceStrike(fighter, .2f);
+        Check(target.Hp == target.MaxHp, "stepping out of reach avoids the strike");
+        fighter.Bag[0] = 15;
+        Check(fighter.Store(0, 4) == 1 && fighter.Bag[0] == 16, "resource stacks respect backpack capacity");
+        sparring.Drops.Add(new Drop { Pos = stage });
+        sparring.Drops[0].Bag[0] = 3;
+        sparring.Action(fighter, "interact", 0);
+        Check(sparring.Drops[0].Bag[0] == 3 && fighter.Bag[0] == 16, "full backpacks leave loot on the ground");
+
+        var bodies = World.Create(714, 0);
+        V bodyPos = Beach + new V(0, -17);
+        var walker = new Player { Pos = bodyPos + new V(0, 1.3f), Cmd = new Input { Z = 1 } };
+        bodies.Party.Add(walker);
+        bodies.Spawn(8, bodyPos);
+        bodies.Tick(.05f);
+        Check(walker.Pos == bodyPos + new V(0, 1.3f), "player movement stops at creature");
+        var trollBody = bodies.Mobs.First(m => m.Kind == 8);
+        Check(bodies.BodyBlocked(bodyPos + new V(-3, 0), bodyPos + new V(3, 0), walker), "fast movement cannot pass through a creature");
+        Check(!bodies.BodyBlocked(bodyPos, bodyPos + V.UnitX, walker), "overlapping bodies can separate");
+        walker.Y = 5;
+        Check(!bodies.BodyBlocked(bodyPos + new V(-3, 0), bodyPos + new V(3, 0), walker), "airborne player can clear a creature");
+        walker.Y = 0;
+        bodies.Spawn(7, bodyPos + new V(3, 0));
+        var boarBody = bodies.Mobs.Last();
+        Check(bodies.BodyBlocked(boarBody.Pos, bodyPos, mob: boarBody), "creatures collide with one another");
+        trollBody.Hp = 0;
+        Check(!bodies.BodyBlocked(boarBody.Pos, bodyPos, mob: boarBody), "defeated creatures stop blocking movement");
+
         for (int rank = 0; rank < 4; rank++)
             for (int i = 0; i < Craft.Length; i++)
             {
@@ -3340,7 +3933,8 @@ class Eden
                     Pos = h.Pos,
                     Style = (int)((uint)(h.Id + seed) % 3)
                 };
-                return Enumerable.Range(-22, 62).All(i => !v.Wall(v.Spine(i))) && v.Contains(v.Altar);
+                return Enumerable.Range(-22, 62).All(i => !v.Wall(v.Spine(i))) && v.Contains(v.Altar)
+                    && (h.Id == 2 || Enumerable.Range(0, 2).All(i => v.Contains(v.Chest(i)) && !v.Wall(v.Chest(i))));
             }), "walkable tunnels from mouth to altar");
 
 
@@ -3406,7 +4000,7 @@ class Eden
             user.Cmd = new();
             user.Pos = trackers.Pos;
             sim.Spawn(4, user.Pos + user.Face * 1.6f);
-            sim.Action(user, "hit", 0);
+            TestStrike(sim, user);
             Check(sim.Enemy(trackers) && sim.Mobs.Count == 0 && sim.Seals == 0, "protected hunt and no boss reward");
             user.Pos = raiders.Pos;
             sim.Action(user, "pact", 0);
@@ -3438,7 +4032,7 @@ class Eden
             user.Hobbled = 0;
             user.Pos = sim.Sites[0].People[0].Pos + new V(0, 1.5f);
             user.Wait = 0;
-            sim.Action(user, "hit", 0);
+            TestStrike(sim, user);
             Check(!sim.Open(sim.Sites[0]), "attacking a merchant closes trade");
             sim.Mode = 0;
             user.Pos = raiders.Pos;
@@ -3567,10 +4161,29 @@ class Eden
             Check(!runner.Gear.Contains(blade) && runner.Shards == 5, "salvage once");
             for (int j = 0; j < 28; j++)
                 runner.FindGear();
-            Check(runner.Gear.Count == 18 && runner.Equipped.All(id => runner.Gear.Any(g => g.Id == id)), "gear limit preserves equipped items");
+            Check(runner.Gear.Count == Player.GearLimit && runner.Equipped.All(id => runner.Gear.Any(g => g.Id == id)), "gear limit preserves equipped items");
             var cave = realm.Vaults.First(v => v.Id == 1);
             Check(Enumerable.Range(-23, 50).All(y => !realm.Solid(cave.Spine(y))) && Enumerable.Range(1, 23).Any(i => realm.Solid(cave.Spine(-12) + new V(i, 0))), "cavern entrance and collision");
+            runner.Pos = cave.Chest(0);
+            int stoneBefore = runner.Bag[1];
+            realm.Action(runner, "interact", 0);
+            realm.Action(runner, "interact", 0);
+            Check(runner.Bag[1] == stoneBefore + 6 + cave.Style * 2 && cave.ChestOpened(0) && !cave.ChestOpened(1),
+                "dungeon chest grants resources once");
+            runner.Pos = cave.Chest(1);
+            runner.Bag[1] = Player.StackLimit(1);
+            realm.Action(runner, "interact", 0);
+            Check(!cave.ChestOpened(1), "full backpacks do not consume dungeon loot");
+            runner.Bag[1] = 0;
+            runner.Bag[3] = 0;
+            realm.Action(runner, "interact", 0);
+            runner.Pos = Beach + new V(0, -17);
+            runner.Pos += new V(650, 0);
+            realm.Stream(true);
+            Check(realm.Deep.Any(v => v.Id == cave.Id) && !realm.Vaults.Any(v => v.Id == cave.Id), "looted chest survives cavern unloading");
             runner.Pos = cave.Altar;
+            realm.Stream(true);
+            Check(realm.Vaults.Contains(cave) && Read<Vault>(Pack(cave)).OpenedChests == 3, "dungeon chests retain both flags on reload");
             runner.God = true;
             realm.Tick(.05f);
             realm.Action(runner, "interact", 0);
@@ -3578,7 +4191,7 @@ class Eden
             var troll = realm.Mobs.Single();
             troll.Pos = runner.Pos + runner.Face * 2;
             troll.Hp = 1;
-            realm.Action(runner, "hit", 0);
+            TestStrike(realm, runner);
             Check(cave.Beaten && realm.Seals == 0, "troll defeated outside main quest");
             int gems = runner.Bag[16];
             realm.Action(runner, "interact", 0);
@@ -3758,7 +4371,7 @@ class Eden
         w.Action(p, "build", 0);
         Check(p.Weapon == 9 && w.Huts.Count == 1 && p.Bag[0] == 5, "craft + build");
         w.Mobs[0].Pos = p.Pos + p.Face * 2;
-        w.Action(p, "heavy", 0);
+        TestStrike(w, p, true);
         Check(p.Bag[4] == 2, "combat");
         p.Pos = w.Sites[0].Pos;
         w.Action(p, "trade", 3);
@@ -3784,9 +4397,9 @@ class Eden
         foreach (var boss in story.Mobs.Where(m => m.Boss).ToArray())
         {
             hero.Pos = boss.Pos + new V(0, 2);
-            hero.Wait = 0;
+            hero.Wait = hero.Evade = hero.Flash = 0;
             boss.Hp = 1;
-            story.Action(hero, "hit", 0);
+            TestStrike(story, hero);
         }
         Check(story.Seals == 3, "boss seals");
         hero.Pos = Beach;
@@ -3924,7 +4537,7 @@ class Eden
     static P Up = P.UnitY;
     static P Flat(V q, float h = 0) => new(q.X, h, q.Y);
     static readonly int[] Palette = [0xe86942, 0x24bba1, 0xf5bd50, 0x868cff, 0xe68cba, 0xe3e6dc];
-    static readonly int[] Earth = [0xe9c687, 0x76a054, 0x35745a, 0xd1e6f4, 0x946151, 0x567c77, 0xc0c852, 0x54426f, 0x286071];
+    static readonly int[] Earth = [0xbc9b68, 0x65754c, 0x3c5844, 0xc0c9ca, 0x705349, 0x4d6358, 0x89965a, 0x4c3a50, 0x3a696d];
     static readonly V[] Trail = [Beach, Beach + new V(0, -62), Beach + new V(-40, -202), Beach + new V(20, -390), Beach + new V(226, -289), Beach + new V(-186, -127), Beach + new V(152, -108), Beach + new V(-95, -145), Beach + new V(0, 35)];
     static readonly string[] Zones = ["Пляж", "Лиственный лес", "Хвойная чаща", "Снежный хребет", "Горелый лес", "Болото", "Цветущий луг", "Грибной грот", "Океан"];
     static readonly string[] Tips = ["Ветки и мелкие камни", "Смешанные ресурсы", "Больше древесины", "Холод • нужен костёр", "Жара • возьмите воду", "Сырость • вязкая почва", "Много ягод и трав", "Звонарь слышит шаги", "Акулы на глубине от 4 м"];
@@ -3980,29 +4593,231 @@ class Eden
             DrawSphereEx(P.Zero, 1, n / 2, n, color);
             Rlgl.PopMatrix();
         }
+        // Меши из art/LostEdenParts.blend. Они встроены для однофайлового запуска игры.
+        readonly record struct CharacterMesh(P[] Points, ushort[] Indices)
+        {
+            public static CharacterMesh Read(string encoded)
+            {
+                byte[] data = Convert.FromBase64String(encoded);
+                int count = data[0] | data[1] << 8;
+                P[] points = new P[count];
+                int offset = 2;
+                for (int i = 0; i < count; i++, offset += 3)
+                    points[i] = new P(unchecked((sbyte)data[offset]), unchecked((sbyte)data[offset + 1]), unchecked((sbyte)data[offset + 2])) / 110f;
+                ushort[] indices = new ushort[(data.Length - offset) / 2];
+                for (int i = 0; i < indices.Length; i++, offset += 2)
+                    indices[i] = (ushort)(data[offset] | data[offset + 1] << 8);
+                return new(points, indices);
+            }
+        }
+        static readonly CharacterMesh HelmetMesh = CharacterMesh.Read("""
+            mADpkh/n4nCj4h7pmEDpqlvSmB/Rn0DRrlbDtE/N4mq34ljoxGvOw2S9xFWrxB+8qh+o4j2ywz+/rj7lHmzibhycHh3kPGTjVlLJ
+            HmbGPV3GUk+3TEnEaBysVhziaDnEYTqwUjmhHjuxHlWePB2lPTuyPFDpkuGj4uLn4pDSmOG8quHpmMDRn8C/rsLDtLGo4sO34qir
+            xOGyw8G9xKvoxJXpqqXN4pbOw5zRrqribuTlHpScHuPiaMfjVq7EaOTEYcbGUrG3TLfJHpqxHqvkPJzGPaOyPLCePOOsVuShHsWl
+            PcWwUscXkh9d4h4Z4nAumB9Eqh8XmEAvn0BBrj49tE9Y4j1J4lhVxB9Owz9DxFUYxGsXqlsz4moyw2QvrlYebhwbHmxkHh0eaDkd
+            VlI8aBw8YTo6Uk9JTEk3HmZPHlUcPGQ6PV1OPFBiPB1UVhxfHjtbPTtQUjkXkuEZ4pBd4uIXmMAXqqUumOEvn8Avrqo9tLEz4pZJ
+            4qgYxJUyw5xDxKtVxOFEquFY4sNOw8FBrsIebuRkHuMbHpQ8aORUVuQeaMc8YcZQUsdJTLdfHsVPHqtiPONbPcVOPLAcPJwdVq43
+            Hpo6PaM6UrEDAAUAAAAEAAYAAwAGAA8ABQAGAAgAEgAJAAsAAQAJAA0ADAAMAAQACwAMAAgABwAOABAAAgAPABEADgARAAoAEAAR
+            AAgADQAWABgAEwAXABkAFgAZACIAGAAZABsAJQAcAB4AFAAdAB8AHAAfABcAHgAfABsAGgAhACMAFQAhACUAJAAjACAAHQAkABsA
+            IAApACsAJgAqACwAKQAsADUAKwAsAC4AOAAvADEAJwAwADIALwAyACoAMQAyAC4ALQA0ADYAKAA1ADcANAA2ADMAMAA3AC4AMwA8
+            AD4AOQA9AD8APAA/AEgAPgA/AEEASwBCAEQAOgBDAEUAQgBFAD0ARABFAEEAQABHAEkAOwBHAEsASgBJAEYAQwBKAEEARgBPAFEA
+            TABQAFIATwBSAFsAUQBSAFQAXgBVAFcATQBWAFgAVQBYAFAAVwBYAFQAUwBaAFwATgBbAF0AWgBcAFkAVgBdAFQAWQBiAGQAXwBj
+            AGUAYgBlAG4AZABlAGcAcQBoAGoAYABpAGsAaABrAGMAagBrAGcAZgBtAG8AYQBtAHEAcABvAGwAaQBwAGcAbAB1AHcAcgB2AHgA
+            dQB4AIEAdwB4AHoAhAB7AH0AcwB7AH8AfgB+AHYAfQB+AHoAeQCAAIIAdACBAIMAgACDAHwAggCDAHoAfwCIAIoAhQCJAIsAiACL
+            AJQAigCLAI0AlwCOAJAAhgCOAJIAkQCQAIwAiQCRAI0AjACTAJUAhwCUAJYAkwCWAI8AlQCWAI0AkgAAACkAJgAFACoAKQAPADEA
+            KgAOACcAMQATAAkAAQAYAAoACQAiABAACgAhAAIAEAA5ABwAFAA+AB0AHABIACMAHQBHABUAIwA6ADYAQgBCADAAQwBDAC8ASQBJ
+            ACcAOwAmAHUAcgArAHYAdQA1AH0AdgA0AHMAfQCFADwAOQCKAD0APACUAEQAPQCTADoARAB0AI4AhgCCAI8AjgB8AJUAjwB7AIcA
+            lQByAE8ATAB3AFAATwCBAFcAUACAAE0AVwBfAIgAhQBkAIkAiABuAJAAiQBtAIYAkABgAFwAaABoAFYAaQBpAFUAbwBvAE0AYQBM
+            AAMAAABRAAQAAwBbAAsABABaAAEACwAUAGIAXwAeAGMAYgAXAGoAYwAWAGAAagByAAAAJgAVACcAAgBgAAEATgA5AF8AhQA6AHMA
+            KACGAE0AdAADAAYABQAEAAcABgAGABIADwAGAAcACAAJAAwACwAJAAoADQAMAAcABAAMAA0ACAAOABEAEAAPABIAEQARAA0ACgAR
+            ABIACAAWABkAGAAXABoAGQAZACUAIgAZABoAGwAcAB8AHgAdACAAHwAfABoAFwAfACAAGwAhACQAIwAhACIAJQAjACQAIAAkACUA
+            GwApACwAKwAqAC0ALAAsADgANQAsAC0ALgAvADIAMQAwADMAMgAyAC0AKgAyADMALgA0ADcANgA1ADgANwA2ADcAMwA3ADgALgA8
+            AD8APgA9AEAAPwA/AEsASAA/AEAAQQBCAEUARABDAEYARQBFAEAAPQBFAEYAQQBHAEoASQBHAEgASwBJAEoARgBKAEsAQQBPAFIA
+            UQBQAFMAUgBSAF4AWwBSAFMAVABVAFgAVwBWAFkAWABYAFMAUABYAFkAVABaAF0AXABbAF4AXQBcAF0AWQBdAF4AVABiAGUAZABj
+            AGYAZQBlAHEAbgBlAGYAZwBoAGsAagBpAGwAawBrAGYAYwBrAGwAZwBtAHAAbwBtAG4AcQBvAHAAbABwAHEAZwB1AHgAdwB2AHkA
+            eAB4AIQAgQB4AHkAegB7AH4AfQB7AHwAfwB+AHkAdgB+AH8AegCAAIMAggCBAIQAgwCDAH8AfACDAIQAegCIAIsAigCJAIwAiwCL
+            AJcAlACLAIwAjQCOAJEAkACOAI8AkgCQAJEAjACRAJIAjQCTAJYAlQCUAJcAlgCWAJIAjwCWAJcAjQAAAAUAKQAFAA8AKgAPAA4A
+            MQAOAAIAJwATABgACQAYACIACgAiACEAEAAhABUAAgA5AD4AHAA+AEgAHQBIAEcAIwBHADsAFQA6ACgANgBCADYAMABDADAALwBJ
+            AC8AJwAmACsAdQArADUAdgA1ADQAfQA0ACgAcwCFAIoAPACKAJQAPQCUAJMARACTAIcAOgB0AIIAjgCCAHwAjwB8AHsAlQB7AHMA
+            hwByAHcATwB3AIEAUACBAIAAVwCAAHQATQBfAGQAiABkAG4AiQBuAG0AkABtAGEAhgBgAE4AXABoAFwAVgBpAFYAVQBvAFUATQBM
+            AFEAAwBRAFsABABbAFoACwBaAE4AAQAUAB4AYgAeABcAYwAXABYAagAWABMAYAByAEwAAAAVADsAJwBgABMAAQA5ABQAXwA6AIcA
+            cwCGAGEATQA=
+            """);
+        static readonly CharacterMesh ShellMesh = CharacterMesh.Read("""
+            YADIkjHLz26LzzHImlCmmjKook6rzmbJsGaqsl6QsDKUzlCZsk7SMW7VbjGZMTHUUGa1Mma5Tl67ZjLVZlC7Xk6hMlCkUDKrTk7I
+            ks+Lz8/Lz5Kmms/ImrCoorKUzrCQsM+ZsrLJsJqrzpqqsqLVbs/SMZKZMc/VZrC7Zs67XrK1MprUUJq5TqKkUM6hMrCrTrI4kjF1
+            zzE1z25amjE4mlBYok5szlBwsDFnsk43sGZVzmZWsl4rbjEuMW5nMTErZlBFZjJFXk5LMmYsUGZHTl5cUDJfMlBVTk44ks81z5J1
+            z884mrBams5YorJVzpo3sJpWsqJwsM5szrBnsrIrbs9nMc8uMZJFZs8rZrBFXrJfMrBcUM9VTrIsUJpLMppHTqIAAAUABAADAAgA
+            BQAGAAcAAQAKAAgABgAJAAoAAgAEAAsACQAFAAgACwAMABEAEAAPABQAEQASABMADQAWABQAEgAVABYADgAQABcAFQARABQAFwAY
+            AB0AHAAbACAAHQAeAB8AGQAeACMAIAAhACIAGgAcACMAIQAdACAAIwAnACgAJAArACkAJwAlACwAKwAqAC8ALAAtAC4AJgAtACkA
+            LwApACwALwAwADUANAAzADgANQA2ADcAMQA2ADsAOAA5ADoAMgA0ADsAOQA1ADgAOwA/AEAAPABDAEEAPwA9AEQAQwBCAEcARABF
+            AEYAPgBFAEEARwBBAEQARwBIAE0ATABLAFAATQBOAE8ASQBSAFAATgBRAFIASgBMAFMAUQBNAFAAUwBXAFgAVABbAFkAVwBaAFsA
+            VQBeAFwAWgBWAF8AXgBdAFkAXwBZAFwAXwAAABsAGAAEAB8AGwAfAAIAGQABABAABgAGABUACgAKAA4AAgAkABIADQAoABYAEgAt
+            AA4AFgAaACoAJQAiAC4AKgAeACYALgAYAEsASABLACEATwAhAEkATwBUACcAJABYACsAJwBdACUAKwBVAFIAWgBaAE4AXgBeAEkA
+            VgBIADMAMABMADcAMwA3AEoAMQBUAEAAVwBAAFsAVwBFAFUAWwAyAEIAPQA6AEYAQgA2AD4ARgAwAAMAAAADADkABwA5AAEABwAN
+            AD8APAATAEMAPwAPAD0AQwBIAAAAGAAOABkAAgA9AAEAMgAkADwAVAAlAEkAGgBVADEASgAAAAMABQADAAcACAAGAAgABwAKAAsA
+            CAAJAAsACgAEAAUACwAMAA8AEQAPABMAFAASABQAEwAWABcAFAAVABcAFgAQABEAFwAYABsAHQAbAB8AIAAeACAAHwAeACIAIwAh
+            ACMAIgAcAB0AIwAnACkAKAArACwAKQAlACoALAAqAC4ALwAtAC8ALgAtACgAKQAwADMANQAzADcAOAA2ADgANwA2ADoAOwA5ADsA
+            OgA0ADUAOwA/AEEAQABDAEQAQQA9AEIARABCAEYARwBFAEcARgBFAEAAQQBIAEsATQBLAE8AUABOAFAATwBSAFMAUABRAFMAUgBM
+            AE0AUwBXAFkAWABbAFwAWQBaAFwAWwBeAF8AXABWAF0AXwBdAFgAWQAAAAQAGwAEAAkAHwAfAAkAAgABAAwAEAAGABAAFQAKABUA
+            DgAkACgAEgAoAC0AFgAtACYADgAaACIAKgAiAB4ALgAeABkAJgAYABwASwBLABwAIQAhABoASQBUAFgAJwBYAF0AKwBdAFYAJQBV
+            AEoAUgBaAFIATgBeAE4ASQBIAEwAMwBMAFEANwA3AFEASgBUADwAQABAAEUAWwBFAD4AVQAyADoAQgA6ADYARgA2ADEAPgAwADQA
+            AwADADQAOQA5ADIAAQANABMAPwATAA8AQwAPAAwAPQBIADAAAAAOACYAGQA9AAwAAQAkAA0APAAlAFYASQBVAD4AMQA=
+            """);
+
+        static readonly P[] IdleMotion = [
+            new(0.0000f, 0.0000f, -0.0000f), new(0.0007f, 0.0005f, -0.0003f), new(0.0025f, 0.0020f, -0.0013f),
+            new(0.0049f, 0.0042f, -0.0027f), new(0.0077f, 0.0070f, -0.0045f), new(0.0104f, 0.0101f, -0.0066f),
+            new(0.0125f, 0.0133f, -0.0087f), new(0.0138f, 0.0165f, -0.0109f), new(0.0139f, 0.0194f, -0.0130f),
+            new(0.0132f, 0.0219f, -0.0150f), new(0.0119f, 0.0241f, -0.0167f), new(0.0101f, 0.0258f, -0.0181f),
+            new(0.0080f, 0.0272f, -0.0193f), new(0.0055f, 0.0282f, -0.0202f), new(0.0028f, 0.0288f, -0.0208f),
+            new(0.0000f, 0.0290f, -0.0210f), new(-0.0028f, 0.0286f, -0.0207f), new(-0.0055f, 0.0275f, -0.0199f),
+            new(-0.0080f, 0.0258f, -0.0186f), new(-0.0101f, 0.0236f, -0.0170f), new(-0.0119f, 0.0211f, -0.0152f),
+            new(-0.0132f, 0.0183f, -0.0132f), new(-0.0139f, 0.0155f, -0.0111f), new(-0.0138f, 0.0126f, -0.0090f),
+            new(-0.0125f, 0.0098f, -0.0069f), new(-0.0104f, 0.0071f, -0.0051f), new(-0.0077f, 0.0048f, -0.0034f),
+            new(-0.0049f, 0.0028f, -0.0020f), new(-0.0025f, 0.0013f, -0.0009f), new(-0.0007f, 0.0003f, -0.0002f),
+            new(0.0000f, 0.0000f, -0.0000f)
+        ];
+        static readonly P[] WalkMotion = [
+            new(0.0000f, 0.0000f, -0.0150f), new(0.0030f, 0.0040f, -0.0128f), new(0.0107f, 0.0144f, -0.0071f),
+            new(0.0215f, 0.0289f, 0.0008f), new(0.0335f, 0.0451f, 0.0097f), new(0.0452f, 0.0607f, 0.0183f),
+            new(0.0547f, 0.0735f, 0.0253f), new(0.0602f, 0.0810f, 0.0294f), new(0.0606f, 0.0811f, 0.0294f),
+            new(0.0576f, 0.0749f, 0.0253f), new(0.0520f, 0.0644f, 0.0183f), new(0.0442f, 0.0514f, 0.0097f),
+            new(0.0346f, 0.0379f, 0.0008f), new(0.0238f, 0.0259f, -0.0071f), new(0.0121f, 0.0173f, -0.0128f),
+            new(0.0000f, 0.0140f, -0.0150f), new(-0.0121f, 0.0173f, -0.0128f), new(-0.0238f, 0.0259f, -0.0071f),
+            new(-0.0346f, 0.0379f, 0.0008f), new(-0.0442f, 0.0514f, 0.0097f), new(-0.0520f, 0.0644f, 0.0183f),
+            new(-0.0576f, 0.0749f, 0.0253f), new(-0.0606f, 0.0811f, 0.0294f), new(-0.0602f, 0.0810f, 0.0294f),
+            new(-0.0547f, 0.0735f, 0.0253f), new(-0.0452f, 0.0607f, 0.0183f), new(-0.0335f, 0.0451f, 0.0097f),
+            new(-0.0215f, 0.0289f, 0.0008f), new(-0.0107f, 0.0144f, -0.0071f), new(-0.0030f, 0.0040f, -0.0128f),
+            new(0.0000f, 0.0000f, -0.0150f)
+        ];
+        static readonly P[] SneakMotion = [
+            new(0.0000f, 0.0080f, -0.0550f), new(0.0018f, 0.0118f, -0.0519f), new(0.0067f, 0.0162f, -0.0438f),
+            new(0.0134f, 0.0208f, -0.0321f), new(0.0209f, 0.0253f, -0.0183f), new(0.0281f, 0.0292f, -0.0040f),
+            new(0.0340f, 0.0321f, 0.0093f), new(0.0375f, 0.0338f, 0.0200f), new(0.0378f, 0.0336f, 0.0272f),
+            new(0.0359f, 0.0309f, 0.0323f), new(0.0324f, 0.0262f, 0.0360f), new(0.0275f, 0.0205f, 0.0384f),
+            new(0.0216f, 0.0146f, 0.0399f), new(0.0148f, 0.0093f, 0.0407f), new(0.0076f, 0.0055f, 0.0410f),
+            new(0.0000f, 0.0040f, 0.0410f), new(-0.0076f, 0.0051f, 0.0409f), new(-0.0148f, 0.0079f, 0.0404f),
+            new(-0.0216f, 0.0117f, 0.0391f), new(-0.0275f, 0.0161f, 0.0368f), new(-0.0324f, 0.0203f, 0.0331f),
+            new(-0.0359f, 0.0237f, 0.0278f), new(-0.0378f, 0.0257f, 0.0205f), new(-0.0375f, 0.0258f, 0.0109f),
+            new(-0.0340f, 0.0241f, -0.0006f), new(-0.0281f, 0.0213f, -0.0131f), new(-0.0209f, 0.0179f, -0.0255f),
+            new(-0.0134f, 0.0143f, -0.0369f), new(-0.0067f, 0.0112f, -0.0463f), new(-0.0018f, 0.0089f, -0.0527f),
+            new(0.0000f, 0.0080f, -0.0550f)
+        ];
+        static readonly P[] StrikeMotion = [
+            new(0.0000f, 0.0000f, -0.0000f), new(-0.0074f, 0.0111f, -0.0148f), new(-0.0259f, 0.0389f, -0.0519f),
+            new(-0.0500f, 0.0750f, -0.1000f), new(-0.0741f, 0.1111f, -0.1481f), new(-0.0926f, 0.1389f, -0.1852f),
+            new(-0.1000f, 0.1500f, -0.2000f), new(-0.0947f, 0.1471f, -0.1861f), new(-0.0804f, 0.1381f, -0.1483f),
+            new(-0.0591f, 0.1231f, -0.0922f), new(-0.0330f, 0.1019f, -0.0233f), new(-0.0042f, 0.0742f, 0.0526f),
+            new(0.0250f, 0.0400f, 0.1300f), new(0.0527f, -0.0001f, 0.2037f), new(0.0778f, -0.0426f, 0.2704f),
+            new(0.0991f, -0.0831f, 0.3272f), new(0.1156f, -0.1174f, 0.3713f), new(0.1262f, -0.1411f, 0.3998f),
+            new(0.1300f, -0.1500f, 0.4100f), new(0.1252f, -0.1459f, 0.3986f), new(0.1126f, -0.1350f, 0.3680f),
+            new(0.0947f, -0.1191f, 0.3234f), new(0.0741f, -0.1000f, 0.2704f), new(0.0533f, -0.0797f, 0.2141f),
+            new(0.0350f, -0.0600f, 0.1600f), new(0.0211f, -0.0425f, 0.1126f), new(0.0115f, -0.0278f, 0.0730f),
+            new(0.0053f, -0.0159f, 0.0416f), new(0.0019f, -0.0072f, 0.0187f), new(0.0003f, -0.0018f, 0.0047f),
+            new(0.0000f, 0.0000f, -0.0000f)
+        ];
+        static readonly P[] SwimMotion = [
+            new(0.0000f, 0.0000f, -0.0000f), new(0.0025f, 0.0035f, 0.0024f), new(0.0089f, 0.0125f, 0.0088f),
+            new(0.0180f, 0.0250f, 0.0176f), new(0.0280f, 0.0390f, 0.0275f), new(0.0378f, 0.0526f, 0.0370f),
+            new(0.0457f, 0.0636f, 0.0448f), new(0.0504f, 0.0701f, 0.0494f), new(0.0507f, 0.0696f, 0.0497f),
+            new(0.0481f, 0.0600f, 0.0473f), new(0.0434f, 0.0435f, 0.0433f), new(0.0369f, 0.0233f, 0.0383f),
+            new(0.0290f, 0.0023f, 0.0332f), new(0.0199f, -0.0164f, 0.0286f), new(0.0101f, -0.0298f, 0.0253f),
+            new(0.0000f, -0.0350f, 0.0240f), new(-0.0101f, -0.0298f, 0.0253f), new(-0.0199f, -0.0164f, 0.0286f),
+            new(-0.0290f, 0.0023f, 0.0332f), new(-0.0369f, 0.0233f, 0.0383f), new(-0.0434f, 0.0435f, 0.0433f),
+            new(-0.0481f, 0.0600f, 0.0473f), new(-0.0507f, 0.0696f, 0.0497f), new(-0.0504f, 0.0701f, 0.0494f),
+            new(-0.0457f, 0.0636f, 0.0448f), new(-0.0378f, 0.0526f, 0.0370f), new(-0.0280f, 0.0390f, 0.0275f),
+            new(-0.0180f, 0.0250f, 0.0176f), new(-0.0089f, 0.0125f, 0.0088f), new(-0.0025f, 0.0035f, 0.0024f),
+            new(0.0000f, 0.0000f, -0.0000f)
+        ];
+
+        static readonly CharacterMesh HarpoonMesh = CharacterMesh.Read("""
+            EAAakgAAktbmkgAAkioxwwAAw7HPwwAAw09u7gAA7saS7gAA7joCbgAAbv7+bgAAbgICAAAAAwABAAQAAAABAAYABQADAAYAAgAD
+            AAQABwAEAAkACAAGAAkABQAGAAsACgAEAAsABwAJAAwACAAJAA4ADQALAA4ACgALAAwADwAMAA4ADwACAAEAAAABAAUABAABAAIA
+            BgADAAcABgADAAAABAAEAAUACQAGAAoACQAGAAcACwAEAAgACwAJAA0ADAAJAAoADgALAA8ADgALAAgADAAMAA0ADgA=
+            """);
+        static readonly CharacterMesh AxeMesh = CharacterMesh.Read("""
+            FAASkgDfkvmskgDfkgdfyQAEydyqyQAEySRrCgAMCrmuCgAMCkdAPQD0PbyoPQD0PUQZbgDkbvWwbgDkbgsDAAEAAAAAAAUABAAB
+            AAYABQADAAYAAgAAAAcAAwAEAAkACAAFAAoACQAHAAoABgAEAAsABwAJAAwACAAKAA0ACQAKAA8ADgALAAwADwANABAADAAOABEA
+            DQAOABMAEgAPABAAEwARABMAEAADAAIAAQAAAAEABQABAAIABgADAAcABgAAAAQABwAEAAUACQAFAAYACgAHAAsACgAEAAgACwAJ
+            AA0ADAAKAA4ADQAKAAsADwALAAgADAANABEAEAAOABIAEQAOAA8AEwAPAAwAEAARABIAEwA=
+            """);
+        static readonly CharacterMesh PickMesh = CharacterMesh.Read("""
+            FAAckgAakv0ZkgAakgMuugAVuuL8ugAVuh415AAL5NDh5AAL5DBGQgD6QrWvQgD6QkstbgDzbtK5bgDzbi4CAAAAAwABAAQAAAAB
+            AAYABQADAAYAAgADAAQABwAFAAgABAAGAAkABQAGAAsACgAHAAgACwAJAAwACAAKAA0ACQAKAA8ADgALAAwADwANABAADAAOABEA
+            DQAOABMAEgAPABAAEwARABMAEAACAAEAAAABAAUABAABAAIABgADAAcABgADAAAABAAFAAkACAAGAAoACQAGAAcACwAHAAQACAAJ
+            AA0ADAAKAA4ADQAKAAsADwALAAgADAANABEAEAAOABIAEQAOAA8AEwAPAAwAEAARABIAEwA=
+            """);
+        static readonly CharacterMesh BowMesh = CharacterMesh.Read("""
+            FADdkgDPksHAkgDPkj8AxQDqxbHUxQDqxU8uAAASALz1AAASAERRPwA9P88oPwA9PzEzbgArbuIjbgArbh4CAAAAAwABAAQAAAAB
+            AAYABQADAAYAAgADAAQABwAEAAkACAAFAAoACQAHAAoABgAEAAsABwAIAA0ADAAJAA4ADQALAA4ACgAIAA8ACwAMABEAEAAOABEA
+            DQAOABMAEgAMABMADwAQABIAEwACAAEAAAABAAUABAABAAIABgADAAcABgADAAAABAAEAAUACQAFAAYACgAHAAsACgAEAAgACwAI
+            AAkADQAJAAoADgALAA8ADgAIAAwADwAMAA0AEQAOABIAEQAOAA8AEwAMABAAEwAQABEAEgA=
+            """);
+        static readonly CharacterMesh RelicMesh = CharacterMesh.Read("""
+            FAA6kgAAktPGkgAAki1RuwDxu7eQuwDxu0k08wDu86qp8wDu81ZVNgD2Ns2YNgD2NjMibgAgbv4ebgAgbgIDAAEAAAABAAQAAAAC
+            AAUAAQACAAcABgADAAQABwAFAAgABAAFAAoACQAHAAoABgAHAAgACwAIAA0ADAAKAA0ACQAKAA8ADgAIAA8ACwAMABEAEAANABIA
+            EQAPABIADgAMABMADwAQABIAEwADAAIAAQABAAUABAACAAYABQACAAMABwADAAAABAAFAAkACAAFAAYACgAHAAsACgAHAAQACAAI
+            AAkADQAKAA4ADQAKAAsADwAIAAwADwAMAA0AEQANAA4AEgAPABMAEgAMABAAEwAQABEAEgA=
+            """);
+        static readonly CharacterMesh CrystalMesh = CharacterMesh.Read("""
+            EAAdkgD2ktXQkgD2kitHvQD3vbenvQD3vUlZJQANJcLBJQANJT4gbgAebv0bbgAebgMCAAAAAwAAAAUABAACAAUAAQACAAcABgAA
+            AAcAAwAEAAkACAAFAAoACQAHAAoABgAEAAsABwAIAA0ADAAJAA4ADQALAA4ACgAIAA8ACwAMAA4ADwACAAEAAAAAAAEABQACAAYA
+            BQACAAMABwAAAAQABwAEAAUACQAFAAYACgAHAAsACgAEAAgACwAIAAkADQAJAAoADgALAA8ADgAIAAwADwAMAA0ADgA=
+            """);
+
+        static P Motion(P[] frames, float phase)
+        {
+            float frame = Sat(phase) * (frames.Length - 1);
+            int i = Math.Min((int)frame, frames.Length - 2);
+            return P.Lerp(frames[i], frames[i + 1], frame - i);
+        }
+        static P PoseOffset(P sample, P right, P vertical, P forward) =>
+            right * sample.X + vertical * sample.Y + forward * sample.Z;
+        static float Cycle(float phase) => phase / Tau - Floor(phase / Tau);
+        static void CharacterPart(CharacterMesh mesh, P center, P forward, float x, float y, float z, Color tint) =>
+            MeshPart(mesh, center, P.Cross(forward, Up), Up, -forward, new P(x, y, z), tint);
+        static void MeshPart(CharacterMesh mesh, P center, P side, P vertical, P back, P scale, Color tint)
+        {
+            Rlgl.Begin((int)DrawMode.Triangles);
+            Rlgl.Color4ub(tint.R, tint.G, tint.B, tint.A);
+            foreach (ushort index in mesh.Indices)
+            {
+                P point = mesh.Points[index] * scale;
+                P vertex = center + side * point.X + vertical * point.Y + back * point.Z;
+                Rlgl.Vertex3f(vertex.X, vertex.Y, vertex.Z);
+            }
+            Rlgl.End();
+        }
+        void Lens(P at, P facing, float size, Color iris, float open = 1, float glance = 0)
+        {
+            P side = P.Cross(facing, Up);
+            Oval(at, facing, size * 1.18f, size * (open + .16f), size * .5f, C(0x261d37));
+            Oval(at + facing * size * .27f, facing, size, size * open, size * .46f, iris);
+            if (open < .25f)
+                return;
+            P pupil = at + facing * size * .68f + side * (size * glance);
+            Oval(pupil, facing, size * .48f, size * .61f * open, size * .24f, C(0x171629));
+            Rock(pupil + (facing * .2f + Up * .27f - side * .15f) * size, size * .17f, C(White));
+        }
+
         // Капюшон с затемнённым визором и независимыми подвижными зрачками.
         void Hood(Player p, P h, P f, P r, Color shell, bool npc)
         {
             Color seal = Shade(0x282036, p.Pos), glass = Shade(0x183043, p.Pos);
             float t = time + p.Pos.X * .41f;
             float blink = p.Down > 0 ? .06f : 1 - .93f * Sat((Sin(t * 1.72f) - .994f) * 180);
-            Oval(h, f, .425f, .405f, .375f, shell);
-            Oval(h + f * .195f, f, .407f, .316f, .25f, seal);
-            Oval(h + f * .242f, f, .38f, .285f, .23f, glass);
+            CharacterPart(HelmetMesh, h, f, .50f, .43f, .40f, shell);
+            CharacterPart(HelmetMesh, h + f * .275f, f, .429f, .27f, .16f, seal);
+            CharacterPart(HelmetMesh, h + f * .321f, f, .389f, .229f, .127f, glass);
             for (int i = -1; i <= 1; i += 2)
             {
                 P ear = h + r * i * .395f;
                 Rod(ear - r * i * .05f, ear + r * i * .063f, .147f, .129f, seal);
                 Rod(ear + r * i * .065f, ear + r * i * .082f, .094f, .09f, shell);
                 Rock(ear + r * i * .084f, .036f, C(0xffda73));
-                P eye = h + f * .428f + r * i * .155f + Up * .018f;
-                Oval(eye, f, .132f, .16f * blink, .083f, Shade(0xfff8dd, p.Pos));
-                if (blink > .5f)
-                {
-                    P pupil = eye + f * .091f + r * (.024f * Sin(t * 2) - i * .023f) + Up * (p.Talk > 0 ? .026f : .006f);
-                    Oval(pupil, f, .057f, .079f * blink, .029f, C(0x141426));
-                    Rock(pupil + f * .027f + Up * .033f - r * .014f, .018f, C(0xffffff));
-                }
+                P eye = h + f * .44f + r * i * .166f + Up * .038f;
+                Lens(eye, f, .14f, Shade(i < 0 ? 0xffe6a3 : 0xe9f9ee, p.Pos), blink, .25f * Sin(t * 2) - i * .14f);
                 Oval(h + f * .381f + r * i * .235f - Up * .126f, f, .054f, .021f, .029f, C(0xff8367));
             }
             Oval(h + f * .427f - Up * .174f, f, .062f, p.Talk > 0 ? .05f + .025f * Sin(time * 28) : .016f, .026f, C(0xffb354));
@@ -4122,7 +4937,7 @@ void main(){
             Rod(a, a + f * 1.13f, .54f, .28f, back, 9);
             Rod(a + f * .42f - Up * .26f, a + f * 1.27f - Up * .17f, .3f, .13f, belly);
             Rod(a + Up * .18f, a + Up * 1.05f - f * .39f, .35f, .018f, back, 4);
-            Oval(a + f * .96f, f, .356f, .293f, .343f, back);
+            CharacterPart(HelmetMesh, a + f * .89f, f, .43f, .36f, .43f, back);
             Oval(a + f * 1.164f - Up * .096f, f, .317f, .109f + .135f * leap, .158f, C(0x3c1f37));
             for (int j = -3; j <= 3; j++)
             {
@@ -4135,9 +4950,7 @@ void main(){
                 Rod(tail, tail - f * .34f + Up * .66f * i, .18f, .015f, back, 4);
                 Rod(a + r * i * .35f, a + r * i * 1.22f - f * .51f + Up * .117f * Sin(time * 5), .21f, .01f, back, 4);
                 P eye = a + f * .82f + Up * .172f + r * i * .299f;
-                Rock(eye, .135f, C(0xfff9d1));
-                Rock(eye + f * .093f + r * i * .046f, .075f, C(Ink));
-                Rock(eye + f * .15f + Up * .035f + r * i * .062f, .023f, C(White));
+                Lens(eye + r * i * .084f + Up * .046f, P.Normalize(f + r * i * .64f), .158f, C(0xf0fcd7), 1, -.17f * i);
                 for (int j = 0; j < 7; j++)
                     Rock(a - f * (j * .38f) + r * i * (.46f + .11f * j) + Up * .24f, .06f + .028f * Sin(j + time * 6), C(0xd0ffff));
             }
@@ -4169,7 +4982,7 @@ void main(){
         }
         void Grass(V q)
         {
-            if (detail == 0 || D(q, me.Pos) > 25 || w.Land(q) < 2.3f || D(q, w.Arena(2)) < 17)
+            if (detail == 0 || D(q, me.Pos) > (detail == 1 ? 27 : 39) || w.Land(q) < .35f || w.Inside(q) != null || w.Solid(q) || D(q, w.Arena(2)) < 17)
                 return;
             NativeGrass(q, w.Zone(q));
         }
@@ -4205,13 +5018,17 @@ void main(){
             for (int i = 0; i < blades; i++)
             {
                 V b = q + Dir(i * 2.35f) * (.58f + .23f * i);
-                P a = Ground(b) - Up * .04f;
+                P a = Ground(b) - Up * .025f;
                 for (int j = -1; j <= 1; j++)
                 {
-                    P tip = a + new P(j * .2f + .07f * Sin(time * 2 + b.X), .33f + .1f * Sin(b.Y + j), .06f * j);
-                    if (zone == 5)
-                        tip += Up * .5f;
-                    Rod(a, tip, .059f, .001f, Shade(j == 0 ? 0xafc956 : 0x5c983c, b), 3);
+                    P outward = Flat(Dir(i * 2.35f + j * 1.1f));
+                    P across = P.Cross(outward, Up);
+                    float height = .28f + .32f * Rand(i, j, (int)b.X + w.Seed) + (zone == 5 ? .43f : 0);
+                    P bend = a + outward * .11f + Up * (height * .59f);
+                    P tip = a + outward * (.24f + .07f * j) + Up * height + P.UnitX * (.09f * Sin(time * 2 + b.X));
+                    Color blade = Shade(zone == 5 ? 0x81915d : j == 0 ? 0xa2a76b : 0x5d794a, b);
+                    Cloth(a - across * .027f, a + across * .027f, bend + across * .019f, bend - across * .019f, blade);
+                    Cloth(bend - across * .019f, bend + across * .019f, tip, tip, blade);
                     if (j == 0 && zone == 6)
                     {
                         Rock(tip, .092f, Shade(i % 3 == 0 ? 0xffdd59 : i % 3 == 1 ? 0xf8f8e9 : 0xec89a9, b));
@@ -4267,11 +5084,12 @@ void main(){
                         6 => i % 2 == 0 ? 0xa9bf4c : 0x7ca545,
                         _ => i % 2 == 0 ? 0x477f37 : 0x609643
                     };
-                    Rock(tip, 1.48f + r * .49f, Shade(colour, q, .82f + i * .05f));
+                    P branch = P.Normalize(dir);
+                    Oval(tip, branch, 1.28f + r * .35f, .90f + .20f * r, 1.81f + .36f * r, Shade(colour, q, .81f + i * .05f));
                     if (detail > 0 && D(q, me.Pos) < 22)
                     {
-                        Rock(tip + dir * 1.12f + Up * .73f, .92f, Shade(colour, q, 1.08f));
-                        Rock(tip + dir * 1.39f - Up * .27f, .64f, Shade(colour, q, .79f));
+                        Oval(tip + dir * 1.07f + Up * .70f, branch, .96f, .48f, 1.11f, Shade(colour, q, 1.03f));
+                        Oval(tip + dir * 1.31f - Up * .29f, branch, .74f, .39f, .92f, Shade(colour, q, .74f));
                     }
                     if (zone == 5)
                         for (int j = 0; j < 3; j++)
@@ -4338,18 +5156,95 @@ void main(){
                     P a = Soil(q), b = Soil(q + new V(0, step)), c = Soil(q + new V(step, step)), d = Soil(q + new V(step, 0));
                     int biome = w.Biome(q, a.Y);
                     int col = Abs(c.Y - a.Y) > step * 1.35f || Abs(b.Y - d.Y) > step * 1.35f ? 0x645567 : Earth[biome];
-                    float tone = .84f + .11f * Rand(x + (int)center.X / step, z + (int)center.Y / step, w.Seed);
+                    float band = .5f + .5f * Sin(q.X * .037f + Sin(q.Y * .048f) * 2.8f);
+                    float tone = .78f + .14f * band + .09f * Rand(x + (int)center.X / step, z + (int)center.Y / step, w.Seed);
                     DrawTriangle3D(a, b, c, Shade(col, q, tone + (c.Y - b.Y) * .08f));
                     DrawTriangle3D(a, c, d, Shade(col, q, tone + .03f + (d.Y - a.Y) * .08f));
                 }
             Water();
+            if (detail == 0 || w.Inside(me.Pos) != null)
+                return;
+            const int spacing = 3;
+            int radius = detail == 1 ? 9 : 13;
+            int gx = (int)Floor(me.Pos.X / spacing), gz = (int)Floor(me.Pos.Y / spacing);
+            for (int x = gx - radius; x <= gx + radius; x++)
+                for (int z = gz - radius; z <= gz + radius; z++)
+                {
+                    V q = new V(x + Rand(x, z, w.Seed), z + Rand(z, x, w.Seed + 1)) * spacing;
+                    if (!Visible(q, 4))
+                        continue;
+                    Grass(q);
+                    float seed = Rand(x, z, w.Seed + 29);
+                    if (seed < .14f && D(q, me.Pos) < 30)
+                        ShoreDetail(q, seed, x + z);
+                }
+        }
+        void ShoreDetail(V q, float seed, int index)
+        {
+            float height = w.Land(q);
+            if (height < .06f || w.Inside(q) != null || w.Solid(q) || w.Reserved(q))
+                return;
+            P a = Ground(q);
+            P dir = Flat(Dir(index * 2.4f));
+            int zone = w.Zone(q);
+            if (zone == 0 || height < 1.2f)
+            {
+                P end = a + dir * (seed < .06f ? .86f : .48f) + Up * .09f;
+                Rod(a + Up * .067f, end, .057f, .038f, Shade(0x9b8669, q), 5);
+                Rod(end, end + dir * .18f + Up * .12f, .035f, .008f, Shade(0x74654f, q), 5);
+                return;
+            }
+            if (zone is 1 or 2 or 5 && seed < .08f)
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    P outward = Flat(Dir(i * Tau / 6 + index));
+                    P side = P.Cross(outward, Up);
+                    P ridge = a + outward * .27f + Up * (.24f + .08f * Sin(i));
+                    P tip = a + outward * .58f + Up * .15f;
+                    Cloth(a, ridge + side * .11f, tip, ridge - side * .11f, Shade(i % 2 == 0 ? 0x769260 : 0x506f4c, q));
+                }
+                return;
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                V stone = q + Dir(i * 2.4f + index) * (.18f + i * .12f);
+                Oval(Ground(stone) + Up * .025f, dir, .095f + i * .038f, .061f, .14f, Shade(0x777e70, stone));
+            }
+        }
+        void Boulder(P basePt, V q, int id, int biome)
+        {
+            const int faces = 7;
+            P RingPoint(int face, int layer)
+            {
+                int i = face % faces;
+                float variation = Rand(i, id, w.Seed);
+                float radius = (.82f + .46f * variation) * (layer == 0 ? .85f : layer == 1 ? 1 : .53f);
+                V offset = Dir(i * Tau / faces + id % 101 * .13f + variation * .38f) * radius;
+                offset.Y *= .71f;
+                float height = layer == 0 ? .14f : layer == 1 ? .51f + variation * .20f : .96f + variation * .21f;
+                return basePt + Flat(offset, height);
+            }
+            P peak = basePt + new P(.17f, 1.13f, -.06f);
+            for (int i = 0; i < faces; i++)
+            {
+                P lower = RingPoint(i, 0), lowerNext = RingPoint(i + 1, 0);
+                P seam = RingPoint(i, 1), seamNext = RingPoint(i + 1, 1);
+                P rim = RingPoint(i, 2), rimNext = RingPoint(i + 1, 2);
+                float tint = .84f + .18f * Rand(i, id, w.Seed + 32);
+                Cloth(lower, lowerNext, seamNext, seam, Shade(0x646b63, q, tint));
+                Cloth(seam, seamNext, rimNext, rim, Shade(0x838981, q, tint));
+                int top = (biome is 1 or 2 or 5) && i % 3 != 0 ? 0x788365 : biome == 3 ? 0xb5c4c5 : 0x969184;
+                DrawTriangle3D(rimNext, rim, peak, Shade(top, q, tint));
+                if (D(q, me.Pos) < 24 && i % 2 == 0)
+                    Rod(seam, seamNext, .025f, .013f, Shade(0xa49b85, q), 4);
+            }
         }
         void Tree(Node n)
         {
             V q = n.Pos;
             P a = Ground(q) - Up * .18f;
             float d = D(q, me.Pos);
-            Grass(q);
             if (w.Progress.TryGetValue(n.Id, out float amount))
             {
                 for (int i = 0; i < 8; i++)
@@ -4381,7 +5276,17 @@ void main(){
                 float h = w.TreeHeight(n);
                 P crown = a + Up * h + P.UnitX * Sin(time * 1.6f + r * 30) * .09f;
                 crown += P.UnitX * (amount * .16f * Sin(time * 17));
-                Rod(a, crown, biome == 2 ? .31f : .24f, .105f, Paint(biome == 4 ? 0x36282c : biome == 1 && r > .56f ? 0xd4c9ac : 0x78462e));
+                int bark = biome == 4 ? 0x423738 : biome == 1 && r > .56f ? 0xb9ab8e : 0x725949;
+                P bend = P.Lerp(a, crown, .54f) + Flat(Dir(r * Tau)) * (.11f + .3f * r);
+                Rod(a, bend, biome == 2 ? .36f : .29f, .17f, Paint(bark));
+                Rod(bend, crown, .173f, .075f, Paint(bark, 1.04f));
+                if (d < 26)
+                    for (int j = 0; j < 5; j++)
+                    {
+                        P side = Flat(Dir(r + j * Tau / 5));
+                        Rod(a + side * .23f + Up * .22f, bend + side * .14f - Up * (.13f * j), .043f, .012f,
+                            Paint(j % 2 == 0 ? bark : 0x554437, .91f), 4);
+                    }
                 if (d < 26)
                 {
                     for (int k = 0; k < 5; k++)
@@ -4404,9 +5309,15 @@ void main(){
                     Rock(a + Up * .30f, .23f, Paint(0x96a3a6));
                     return;
                 }
-                Rock(a + Up * .52f, .89f, Paint(0x60727e));
-                Rock(a + new P(-.24f, .89f, .06f), .55f, Paint(0x9caab2));
-                Rock(a + new P(.25f, .37f, .1f), .34f, Paint(0xa6afb0));
+                P seam = Flat(Dir(r * Tau));
+                Boulder(a, q, n.Id, biome);
+                if (d < 30)
+                {
+                    P side = P.Cross(seam, Up);
+                    for (int i = 0; i < 3; i++)
+                        Oval(a + side * (.74f + i * .16f) + seam * (.1f - .15f * i) + Up * .19f,
+                            seam, .18f, .13f, .24f, Paint(0x756e61, .9f + i * .09f));
+                }
             }
             else
             {
@@ -4615,7 +5526,16 @@ void main(){
             }, q);
             Color dye = Shade(accent, q), rope = Shade(0xe4b56f, q);
             bool close = D(q, me.Pos) < 36;
-            Box(a - Up * .45f, w0 * 2 + .38f, 1, d * 2 + .38f, wood);
+            Color stone = Shade(0x6a6e62, q);
+            Box(a - Up * .43f, w0 * 2 + .48f, .90f, d * 2 + .48f, stone);
+            if (close)
+                for (int k = -3; k <= 3; k++)
+                {
+                    float offset = k * (w0 / 3.3f);
+                    float tint = .79f + .25f * Rand(k, clan, (int)q.Y);
+                    Box(a + x * offset + z * l.Door * (d + .27f) - Up * .27f,
+                        w0 / 3.5f, .23f + .09f * Abs(Sin(k)), .23f, Shade(0x878376, q, tint));
+                }
             for (int i = -1; i <= 1; i += 2)
             {
                 for (int j = -1; j <= 1; j += 2)
@@ -4635,8 +5555,19 @@ void main(){
                     P jamb = a + z * l.Door * d + x * i * 1.41f;
                     Rod(jamb, jamb + Up * 2.9f, .13f, .13f, wood);
                     if (close)
-                        for (int j = 0; j < 4; j++)
-                            Box(a + x * i * w0 + Up * (.32f + j * .82f), .37f, .1f, d * 2, wood);
+                    {
+                        for (int j = 0; j < 7; j++)
+                        {
+                            float row = .25f + j * (h - .43f) / 7;
+                            Box(a + x * i * (w0 + .14f) + Up * row, .10f, .13f, d * 2,
+                                Shade(clan == 2 ? 0x60493d : 0x81664c, q, .84f + .27f * Rand(j, clan, (int)q.X)));
+                        }
+                        float windowY = h * .53f;
+                        P pane = a + x * i * (w0 + .205f) + Up * windowY + z * (d * .32f);
+                        Box(pane, .11f, .84f, 1.05f, wood);
+                        Box(pane + x * i * .06f, .03f, .62f, .83f, Shade(0xa58c5a, q, w.Night ? 1.08f : .52f));
+                        Box(pane + x * i * .085f, .04f, .68f, .092f, wood);
+                    }
                     Box(a + x * i * w0 + Up * (h - .45f), .39f, .48f, d * 2, dye);
                     if (clan == 2)
                         Rod(jamb + Up * 2.4f, jamb + Up * 4.3f + z * l.Door * 1.24f, .2f, .007f, rope);
@@ -4705,6 +5636,16 @@ void main(){
                     P side = roof + z * i * (d + .69f);
                     Cloth(side - x * (w0 + .65f), side + x * (w0 + .65f), peak + x * ridge, peak - x * ridge, dye);
                     Cloth(roof + x * i * (w0 + .65f) - z * (d + .69f), roof + x * i * (w0 + .65f) + z * (d + .69f), peak + x * i * ridge, peak + x * i * ridge, wall);
+                    if (close)
+                        for (int course = 0; course < 5; course++)
+                        {
+                            float t0 = course / 5f, t1 = (course + .93f) / 5f;
+                            P low = P.Lerp(side, peak, t0) + Up * .035f, high = P.Lerp(side, peak, t1) + Up * .035f;
+                            float lowW = (w0 + .65f) * (1 - t0) + ridge * t0;
+                            float highW = (w0 + .65f) * (1 - t1) + ridge * t1;
+                            Cloth(low - x * lowW, low + x * lowW, high + x * highW, high - x * highW,
+                                Shade(stall ? 0xa69a6b : clan == 2 ? 0x725349 : 0x7d7763, q, .83f + .17f * Rand(course, clan, w.Seed)));
+                        }
                     Box(side, w0 * 2 + 1.4f, .21f, .22f, wood);
                     for (int j = -4; j <= 4; j++)
                     {
@@ -4951,11 +5892,13 @@ void main(){
             float windUp = Sin(Sat(m.Wind / .52f) * PI);
             float lunge = Sin(m.Pounce * PI);
             float breath = Sin(time * 3 + q.X) * .013f;
-            P b = foot + Up * k * ((shell ? .28f : .56f) + (rabbit ? .31f * Abs(gait) : .042f * Abs(gait)) + breath - .087f * windUp) + f * (.226f * lunge - .128f * windUp);
+            P motion = Motion(WalkMotion, Cycle(m.Stride)) * m.Motion;
+            P b = foot + Up * k * ((shell ? .28f : .56f) + (rabbit ? .23f * Abs(gait) : 0) + breath - .087f * windUp)
+                + f * (.226f * lunge - .128f * windUp) + PoseOffset(motion, r, Up, f) * k;
             Color paint = Shade(rabbit ? (w.Zone(q) == 3 ? 0xfffaf8 : 0xe1b99a) : shell ? 0x8cb049 : fox ? 0xe76328 : 0x754334, q);
             Color cream = Shade(shell ? 0xebd675 : rabbit ? 0xfff1de : fox ? 0xffe6bb : 0xe69d7c, q), dark = Shade(0x332139, q);
             Shadow(foot, k * .65f);
-            Oval(b, f, (shell ? .52f : .39f) * k, (shell ? .26f : .398f) * k, .64f * k, shell ? Shade(0x2d6851, q) : paint);
+            CharacterPart(ShellMesh, b, f, (shell ? .55f : .40f) * k, (shell ? .30f : .37f) * k, .64f * k, shell ? Shade(0x2d6851, q) : paint);
             if (shell)
             {
                 for (int j = 0; j < 6; j++)
@@ -4966,7 +5909,7 @@ void main(){
                 Oval(b + Up * .246f * k, f, .21f * k, .063f * k, .22f * k, Shade(0xb7bd42, q));
             }
             P h = b + (f * .608f + Up * ((shell ? .034f : .238f) + (-.111f * windUp + .176f * lunge + .032f * Sin(time * 4 + q.Y)))) * k;
-            Rock(h, (shell ? .237f : .339f) * k, paint);
+            CharacterPart(HelmetMesh, h, f, (shell ? .28f : .40f) * k, (shell ? .25f : .39f) * k, (shell ? .26f : .39f) * k, paint);
             if (!shell)
             {
                 Oval(h + (f * .258f - Up * .09f) * k, f, .191f * k, .147f * k, .19f * k, cream);
@@ -4983,9 +5926,8 @@ void main(){
             }
             for (int i = -1; i <= 1; i += 2)
             {
-                P eye = h + (f * (shell ? .169f : .254f) + r * i * (shell ? .126f : .167f) + Up * .059f) * k;
-                Rock(eye, .075f * k, C(Ink));
-                Rock(eye + (f * .056f + Up * .037f) * k, .024f * k, C(White));
+                P eye = h + (f * (shell ? .253f : .365f) + r * i * (shell ? .14f : .212f) + Up * .08f) * k;
+                Lens(eye, f, (shell ? .095f : .136f) * k, C(m.Kind == 7 ? 0xffc28e : 0xfff2d5), 1, -.16f * i);
                 if (!shell)
                 {
                     P ear = h + (r * i * .174f + Up * .203f) * k;
@@ -5066,7 +6008,8 @@ void main(){
             P a = Ground(q), f = Flat(Dir(yaw)), r = P.Cross(f, Up);
             P hip = a + Up * ((.94f + .055f * bounce - .095f * charge) * size) + r * .039f * stride;
             P chest = hip + Up * (.518f + .017f * rest) * size + f * (.084f * n.Motion + .24f * thrust - .18f * flinch) + r * .019f * rest;
-            P h = chest + Up * (.319f * size) + f * (.024f + .041f * n.Motion);
+            P movement = Motion(WalkMotion, Cycle(n.Phase)) * n.Motion;
+            P h = chest + Up * (.319f * size) + f * (.024f + .041f * n.Motion) + PoseOffset(movement, r, Up, f) * .45f;
             Color dye = Shade(clan switch
             {
                 0 => 0xff992f,
@@ -5096,8 +6039,9 @@ void main(){
             Rod(chest, h, .119f, .113f, skin);
             Rod(hip - Up * (style == 3 ? .39f : .225f), hip + Up * .04f, .296f * build, .196f * build, dye, 10);
             Rod(hip, hip + Up * .083f, .216f * build, .213f * build, hair);
-            Oval(h, f, .206f, .244f, .204f, skin);
-            Oval(h + Up * .111f - f * .05f, f, .222f, .182f, .216f, hair);
+            CharacterPart(ShellMesh, (hip + chest) * .5f, f, .28f * build, .33f, .223f, dye);
+            CharacterPart(HelmetMesh, h, f, .292f, .286f, .235f, skin);
+            CharacterPart(HelmetMesh, h + Up * .156f - f * .082f, f, .30f, .17f, .192f, hair);
             if (dist < 29)
             {
                 Rod(chest + Up * .098f, chest + Up * .148f, .162f, .149f, dye);
@@ -5139,12 +6083,11 @@ void main(){
                         P plume = ear + Up * .09f;
                         Rod(plume, plume + r * side * .133f + Up * (.334f + .063f * Sin(t)) - f * .12f, .068f, .006f, clan == 1 ? dye : pale, 5);
                     }
-                    P eye = h + f * ((clan == 2 || clan == 3 && guard) ? .213f : .185f) + r * side * .081f + Up * .019f;
-                    Oval(eye, f, .055f, .035f, .023f, ink);
+                    P eye = h + f * .243f + r * side * .113f + Up * .035f;
+                    float open = Sin(t * 1.81f) > .989f ? .13f : 1;
+                    Lens(eye, f, .092f, Shade(clan == 2 ? 0xffc38d : 0xffefd7, q), open, .16f * Sin(t));
                     if (near)
                     {
-                        if (Sin(t * 1.81f) < .986f)
-                            Rock(eye + f * .024f, .014f, C(White));
                         Rod(eye + Up * .046f - r * side * .043f, eye + Up * .064f + r * side * .062f, .017f, .012f, ink);
                         for (int j = 0; j < 2; j++)
                             Rod(eye - Up * (.057f + j * .042f), eye + r * side * .073f - f * .039f - Up * (.04f + j * .043f), .019f, .014f, j == 0 ? dye : pale);
@@ -5155,8 +6098,8 @@ void main(){
                 }
                 if (near)
                 {
-                    Oval(h + f * .203f - Up * .031f, f, .04f, .061f, .049f, skin);
-                    Oval(h + f * .187f - Up * .113f, f, .055f, .014f + .013f * thrust, .021f, ink);
+                    Oval(h + f * .245f - Up * .043f, f, .041f, .06f, .046f, skin);
+                    Oval(h + f * .238f - Up * .122f, f, .064f, .018f + .013f * thrust, .022f, ink);
                     for (int j = -3; j <= 3; j++)
                         Rock(chest + f * (.248f * build - .007f * j * j) + r * .058f * j - Up * (.164f - .035f * Abs(j)), .032f, j == 0 ? dye : pale);
                 }
@@ -5194,7 +6137,18 @@ void main(){
             if (n.Wind > 0)
                 DrawCircle3D(a + Up * .1f, 3.35f, P.UnitX, 90, C(0xff502c));
             if (dist < 9)
-                Labels.Add((q, 2.35f * size, alert ? n.Hp.ToString() : n.Name, w.Banner(s)));
+            {
+                string task = n.Goal switch
+                {
+                    Routine.Gather => "собирает припасы",
+                    Routine.Deliver => "несёт припасы",
+                    Routine.Patrol => "обходит лагерь",
+                    Routine.Meet => "у костра",
+                    Routine.Chase => "в погоне",
+                    _ => "отдыхает"
+                };
+                Labels.Add((q, 2.35f * size, alert ? $"{n.Name} • {n.Hp} • {task}" : n.Name + " • " + task, w.Banner(s)));
+            }
         }
 
         void Camp(Site s)
@@ -5279,14 +6233,30 @@ void main(){
 
             if (cave.Id == 2)
                 return;
+            if (Visible(cave.Mouth, 6) && w.Inside(me.Pos) == null)
+                Labels.Add((cave.Mouth, 3.2f, "Вход в пещеру", 0xbf96ff));
+            for (int i = 0; i < 2; i++)
+            {
+                V qChest = cave.Chest(i);
+                if (!Visible(qChest, 4))
+                    continue;
+                P chest = Ground(qChest);
+                bool opened = cave.ChestOpened(i);
+                Box(chest + Up * .25f, 1.05f, .5f, .73f, Shade(0x865331, qChest));
+                Box(chest + Up * (opened ? .81f : .55f) + (opened ? new P(0, 0, -.33f) : P.Zero),
+                    1.09f, opened ? .53f : .12f, opened ? .13f : .77f, Shade(0xc28849, qChest));
+                if (!opened)
+                    Box(chest + new P(0, .51f, .38f), .22f, .21f, .06f, C(Gold));
+            }
             P altar = Ground(cave.Altar);
             Rod(altar - Up * .34f, altar + Up * .48f, 1.79f, 1.48f, rock, 9);
             Rod(altar + Up * .48f, altar + Up * .63f, 1.47f, 1.47f, cave.Ready > w.Time ? rock : shine, 9);
             if (cave.Ready <= w.Time)
             {
                 P gem = altar + Up * (1.97f + .21f * Sin(time * 3));
-                Rod(gem - Up * .94f, gem, .003f, .59f, shine, 5);
-                Rod(gem, gem + Up * .77f, .59f, .002f, C(White), 5);
+                CharacterPart(CrystalMesh, gem, Flat(Dir(time * .62f)), .60f, .88f, .58f, shine);
+                CharacterPart(CrystalMesh, gem - Up * .35f + Flat(Dir(time * .62f + PI / 2)) * .39f,
+                    Flat(Dir(-time * .45f)), .28f, .53f, .27f, C(0xcdf9e7));
                 for (int j = 0; j < 10; j++)
                     Rock(gem + Flat(Dir(j * 2.4f + time) * 1.47f, Sin(j + time)), .06f, shine);
             }
@@ -5298,24 +6268,23 @@ void main(){
             bool dragon = m.Kind == 9;
             float warn = Sat(m.Wind / (dragon ? 1.52f : 1.04f)), swing = Sin(m.Pounce * PI);
             float walk = m.Motion * Sin(m.Stride), breath = Sin(time * 2.6f + q.X);
-            Color bone = Shade(0xffdfae, q), black = C(0x191428), spark = C(m.Wind > 0 ? 0xff5423 : 0xffb52b);
+            Color bone = Shade(0xffdfae, q), spark = C(m.Wind > 0 ? 0xff5423 : 0xffb52b);
             Shadow(a, dragon ? 2.5f : 1.48f);
             if (!dragon)
             {
                 Color moss = Shade(0x617b48, q), stone = Shade(0x48515a, q), skin = Shade(0x7d9773, q);
                 P b = a + Up * (2.12f + .073f * breath + .156f * Abs(walk) - .37f * swing) + f * .34f * swing;
-                Oval(b, f, 1.12f, 1.39f, .94f, skin);
+                CharacterPart(ShellMesh, b, f, 1.12f, 1.32f, .94f, skin);
                 Rod(b - Up * 1.13f, b - Up * .64f, 1.09f, 1.04f, Shade(0x5e3b2b, q));
                 Rod(b - Up * .77f, b - Up * .56f, 1.12f, 1.12f, stone);
                 P h = b + Up * .99f + f * .716f;
-                Oval(h, f, .751f, .72f, .62f, moss);
+                CharacterPart(HelmetMesh, h, f, .83f, .75f, .66f, moss);
                 Oval(h + f * .45f - Up * .23f, f, .57f, .34f, .364f, skin);
                 Oval(h + f * .68f + Up * .056f, f, .259f, .187f, .214f, moss);
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    P eye = h + r * side * .293f + f * .557f + Up * .172f;
-                    Rock(eye, .147f, black);
-                    Rock(eye + f * .061f, .102f, spark);
+                    P eye = h + r * side * .32f + f * .637f + Up * .175f;
+                    Lens(eye, f, .215f, side < 0 ? spark : Shade(0xffeab3, q), .82f, -.19f * side);
                     Rod(eye + Up * .078f - r * side * .153f, eye + Up * .213f + r * side * .293f, .098f, .14f, stone);
                     P tooth = h + f * .68f - Up * .317f + r * side * .37f;
                     Rod(tooth, tooth + Up * .37f + r * side * .081f, .127f, .007f, bone);
@@ -5349,13 +6318,15 @@ void main(){
             else
             {
                 Color hide = Shade(0x8c293a, q), scale = Shade(0x39263f, q), wing = Shade(0xdf583a, q);
-                float flap = Sin(time * 4.8f), rise = 2.79f + .46f * flap - .98f * swing;
+                float flap = Sin(time * 4.8f);
+                P stroke = Motion(SwimMotion, Cycle(time * 4.8f));
+                float rise = 2.79f + .42f * flap + stroke.Y * 1.8f - .98f * swing;
                 P b = a + Up * rise;
-                Oval(b, f, 1.05f, .89f, 1.94f, hide);
+                CharacterPart(ShellMesh, b, f, 1.13f, .92f, 1.92f, hide);
                 Oval(b - Up * .46f + f * .26f, f, .82f, .62f, 1.54f, Shade(0xe4a158, q));
                 P neck = b + f * 1.36f, head = neck + f * 1.46f + Up * (.46f + warn * .7f);
                 Rod(neck, head, .739f, .485f, hide);
-                Rock(head, .71f, hide);
+                CharacterPart(HelmetMesh, head, f, .82f, .75f, .72f, hide);
                 Oval(head + f * .65f - Up * .11f, f, .49f, .31f, .69f, hide);
                 Oval(head + f * .63f - Up * (.39f + .32f * swing), f, .45f, .152f, .635f, scale);
                 P tail = b - f * 1.32f;
@@ -5368,9 +6339,8 @@ void main(){
                 }
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    P eye = head + r * side * .476f + f * .494f + Up * .15f;
-                    Rock(eye, .191f, spark);
-                    Oval(eye + f * .141f, f, .045f, .149f, .051f, black);
+                    P eye = head + r * side * .49f + f * .645f + Up * .215f;
+                    Lens(eye, f, .245f, spark, .8f + .2f * warn, -.13f * side);
                     P horn = head + Up * .4f + r * side * .43f;
                     Rod(horn, horn + Up * .73f - f * .947f + r * side * .34f, .206f, .004f, bone);
                     for (int j = 0; j < 4; j++)
@@ -5444,20 +6414,18 @@ void main(){
             float recoil = Sat(m.Stun * 3);
             P body = root + Up * k * (.88f + .035f * Sin(time * 4 + q.X) + .073f * m.Motion * Abs(Sin(m.Stride)) - .125f * wind - .25f * recoil)
                 + f * k * (.28f * leap - .19f * wind) - right * .092f * Sin(m.Stride) * m.Motion;
-            Oval(body, f, .491f * k, .52f * k, .768f * k, fur);
+            CharacterPart(ShellMesh, body, f, .486f * k, .505f * k, .76f * k, fur);
             Color muzzle = Shade(m.Kind == 0 ? 0xffcd86 : 0x211e36, q);
             Oval(body - f * .693f * k + Up * .166f * k, f, .124f * k, .173f * k, .156f * k, muzzle);
             P head = body + (f * (.61f + .17f * leap) + Up * (.3f + .37f * wind - .18f * leap + .052f * Sin(m.Stride) * m.Motion) + right * .067f * Sin(time * 2.7f)) * k;
-            Oval(head, f, .48f * k, .472f * k, .445f * k, fur);
+            CharacterPart(HelmetMesh, head, f, .54f * k, .47f * k, .464f * k, fur);
             Oval(head + (f * .374f - Up * .131f) * k, f, .242f * k, .18f * k, .151f * k, muzzle);
             Oval(head + (f * .51f - Up * .066f) * k, f, .097f * k, .068f * k, .05f * k, C(0x231e35));
             for (int i = -1; i <= 1; i += 2)
             {
-                P eye = head + (f * .375f + right * .196f * i + Up * .067f) * k;
-                Rock(eye, .132f * k, C(0x241e31));
-                Rock(eye + f * .03f * k, .118f * k, m.Kind == 0 ? C(0xffefd8) : glow);
-                Rock(eye + f * .116f * k, .065f * k, C(0x1f192c));
-                Rock(eye + (f * .167f + Up * .031f) * k, .022f * k, C(White));
+                P eye = head + (f * .447f + right * .219f * i + Up * .088f) * k;
+                Lens(eye, f, (i == -1 && m.Kind == 2 ? .178f : .154f) * k,
+                    m.Kind == 0 ? C(0xffefd8) : glow, .91f + .09f * leap, -.18f * i);
                 P ear = head + (right * i * .442f + Up * .228f) * k;
                 Oval(ear, f, .156f * k, .18f * k, .09f * k, fur);
                 Oval(ear + f * .058f * k, f, .096f * k, .12f * k, .054f * k, m.Kind == 0 ? C(0xff9273) : glow);
@@ -5515,7 +6483,7 @@ void main(){
                 a = Flat(q, Wave(q) + .225f);
             if (p.Swim)
             {
-                P neck = Flat(q, Wave(q) + .08f);
+                P neck = Flat(q, Wave(q) + .08f) + PoseOffset(Motion(SwimMotion, Cycle(p.Stroke)), r, Up, f);
                 Hood(p, neck + Up * (.23f + .05f * Cos(p.Stroke * 2)), f, r, shirt, npc);
                 Rod(neck, neck - f * .79f - Up * .16f, .31f, .2f, shirt);
                 for (int i = -1; i <= 1; i += 2)
@@ -5545,18 +6513,21 @@ void main(){
             }
             float motion = p.Moving ? 1 : 0;
             float attack = Sin(PI * Sat(p.Swing / .32f));
-            float prep = Sat(p.Hold);
+            P strike = Motion(StrikeMotion, 1 - Sat(p.Swing / .32f));
+            P gait = Motion(p.Moving ? p.Duck ? SneakMotion : WalkMotion : IdleMotion,
+                Cycle(p.Moving ? p.Walk : time * 2.6f + q.X));
+            float prep = Max(Sat(p.Hold), Sat(p.StrikeWind * 5));
             int weapon = p.Job != 0 && w.Nearby(p) is Node active ? w.Tool(active) : p.Weapon;
-            a += Up * (motion * .061f * Abs(Cos(p.Walk)) - .089f * prep) + r * (motion * .034f * Sin(p.Walk)) + f * .105f * attack;
+            a += PoseOffset(gait + strike * .24f, r, Up, f) - Up * (.089f * prep);
             P shoulder = a + Up * (1.17f + .027f * Sin(time * 4 + q.X)) + f * (pose == 3 ? .45f : 0);
             P core = shoulder - Up * .276f;
-            Oval(core - f * .275f, f, .326f, .371f, .205f, pants);
-            Oval(core, f, .374f, .431f, .32f, p.Bag[13] > 0 ? Shade(0x91a7bc, q) : shirt);
+            CharacterPart(ShellMesh, core - f * .275f, f, .326f, .371f, .205f, pants);
+            CharacterPart(ShellMesh, core, f, .388f, .449f, .34f, p.Bag[13] > 0 ? Shade(0x91a7bc, q) : shirt);
             if (p.Wears(3) || p.Wears(4))
             {
                 bool fire = p.Wears(3);
                 Color metal = C(fire ? 0x863538 : 0x243b69), rim = C(fire ? 0xff9f30 : 0x4af2ed);
-                Oval(core, f, .406f, .452f, .338f, metal);
+                CharacterPart(ShellMesh, core, f, .414f, .457f, .359f, metal);
                 for (int side = -1; side <= 1; side += 2)
                 {
                     P pad = shoulder + r * side * .357f;
@@ -5583,16 +6554,18 @@ void main(){
                     boot += Up * (.29f - .3f * Sin(time * 7));
                 boot += Up * (.102f * Max(0, i * Cos(p.Walk)) * motion + (p.Y > .16f ? .104f : 0));
                 Limb(a + Up * .75f + r * i * .155f, boot, f, .71f, .143f, pants, pants);
-                Oval(boot + f * .072f, f, .166f, .144f, .232f, pants);
+                CharacterPart(ShellMesh, boot + f * .072f, f, .171f, .143f, .241f, pants);
                 Rod(boot + Up * .114f, boot + Up * .196f, .152f, .136f, shirt);
 
                 P g = pose < 0 ? new P(0, 0, -step) : Gesture(pose, time, i) * Sat(p.Anim * 4) * Sat((3.5f - p.Anim) * 5);
                 P hand = shoulder + r * (i * .37f + g.X) + Up * (g.Y - .37f) + f * (.27f + g.Z + (p.Swing > 0 ? .48f : 0));
                 hand -= f * (p.Swing > 0 ? .48f : 0);
-                if (p.Block)
+                if (p.Hauling)
+                    hand = shoulder + f * .62f + r * i * .36f - Up * .36f;
+                else if (p.Block)
                     hand = shoulder + f * .42f + r * i * .178f + Up * .07f;
                 else if (i == 1)
-                    hand += f * (.321f * attack - .24f * prep) + Up * (.35f * prep + .12f * attack);
+                    hand += PoseOffset(strike, r, Up, f) + (Up * .35f - f * .24f) * prep;
                 P arm = shoulder + r * i * .326f - Up * .092f - f * .31f * step;
                 Rock(arm, .158f, shirt);
                 P elbow = Limb(arm, hand, r * i - f - Up, .557f, .12f, shirt, shirt);
@@ -5600,18 +6573,53 @@ void main(){
                 Rock(hand, .15f, pants);
                 Rock(hand - r * i * .108f + Up * .058f, .077f, Shade(0xffb14d, q));
                 Bracer(p, elbow, hand);
-                if (i == 1 && weapon == 0 && p.Blade > 0)
+                if (i == 1 && !p.Hauling && weapon == 0 && p.Blade > 0)
                     DungeonBlade(hand, Up * (.69f - attack * .92f) + f * (.46f + .58f * attack), r, p.Blade, 1.35f);
-                if (i == 1 && weapon > 0)
+                if (i == 1 && !p.Hauling && weapon > 0)
                 {
                     P tip = hand + Up * (.75f - attack * .83f) + f * (.28f + .47f * attack - .55f * prep);
-                    Rod(hand, tip, .04f, .035f, Shade(0xc8ae74, q));
-                    if (weapon == 10)
-                        Rod(tip, tip + f * .23f, .06f, .12f, Shade(0xb7c5c6, q));
-                    if (weapon == 21)
-                        for (int j = -1; j <= 1; j += 2)
-                            Rod(tip, tip + f * j * .28f - Up * .09f, .07f, .01f, Shade(0xb7c5c6, q));
+                    HeldEquipment(weapon, hand, tip, r, 1.25f, prep);
                 }
+            }
+        }
+        void HeldEquipment(int item, P grip, P tip, P side, float scale, float charge)
+        {
+            P axis = P.Normalize(tip - grip);
+            side = P.Normalize(side - axis * P.Dot(axis, side));
+            Color gripColor = C(0x44332f), metal = C(0xa6c6bd), brace = C(0xc68a54);
+            void Part(CharacterMesh mesh, P center, P edge, P up, P dimensions, Color tint) =>
+                MeshPart(mesh, center, edge, up, P.Cross(edge, up), dimensions * scale, tint);
+            if (item == 11)
+            {
+                for (int i = -1; i <= 1; i += 2)
+                {
+                    P limb = axis * i;
+                    Part(BowMesh, grip + limb * (.235f * scale), side * i, limb, new P(.17f, .24f, .032f), brace);
+                    P nock = grip + limb * (.468f * scale) + side * (i * .06f * scale);
+                    DrawLine3D(nock, grip + P.Cross(side, axis) * ((.083f + .22f * charge) * scale), C(0xf2dfac));
+                }
+                Rod(grip - axis * (.077f * scale), grip + axis * (.077f * scale), .035f * scale, .035f * scale, gripColor, 8);
+                return;
+            }
+            Rod(grip - axis * (.15f * scale), tip, .032f * scale, .023f * scale, gripColor, 8);
+            for (int i = 0; i < 4; i++)
+            {
+                P ring = grip + axis * ((i * .036f - .064f) * scale);
+                Rod(ring, ring + axis * (.016f * scale), .037f * scale, .036f * scale, C(i % 2 == 0 ? 0x876b56 : 0x73604b), 8);
+            }
+            Rod(tip - axis * (.07f * scale), tip + axis * (.036f * scale), .048f * scale, .041f * scale, brace, 8);
+            switch (item)
+            {
+                case 9:
+                    Part(HarpoonMesh, tip + axis * (.14f * scale), side, axis, new P(.079f, .17f, .043f), metal);
+                    break;
+                case 10:
+                    Part(AxeMesh, tip - side * (.087f * scale), axis, -side, new P(.109f, .134f, .045f), metal);
+                    break;
+                case 21:
+                    for (int i = -1; i <= 1; i += 2)
+                        Part(PickMesh, tip + side * (i * .095f * scale), axis * i, -side * i, new P(.072f, .126f, .045f), metal);
+                    break;
             }
         }
         void DungeonBlade(P hand, P aim, P side, int kind, float size)
@@ -5621,7 +6629,9 @@ void main(){
             P normal = P.Cross(edge, dir);
             bool hook = kind == 2;
             Color vein = C(hook ? 0x43f4eb : 0xffb54a), metal = C(hook ? 0x6694af : 0x797599);
-            P H(float t) => hand + size * (dir * t + (hook ? edge * .32f * t * t : P.Zero));
+            P H(float t) => hand + size * dir * t;
+            MeshPart(RelicMesh, H(.47f), edge, dir, normal, new P(hook ? .085f : .114f, .36f, .029f) * size, metal);
+            Rod(H(.21f) + normal * (.03f * size), H(.72f) + normal * (.017f * size), .012f * size, .003f * size, vein, 6);
             Rod(H(-.16f), H(.115f), .034f * size, .027f * size, C(0x302337), 8);
             Rock(H(-.16f), .047f * size, vein);
             for (int i = -1; i <= 1; i += 2)
@@ -5629,18 +6639,6 @@ void main(){
                 P guard = H(.115f) + edge * (i * .136f * size);
                 Rod(H(.115f), guard, .051f * size, .029f * size, C(Gold), 6);
                 Rod(guard, guard + dir * (.064f * size), .029f * size, .003f, vein, 6);
-                for (int j = 0; j < 7; j++)
-                {
-                    float a = .12f + j * .094f, b = a + .094f;
-                    float Width(int k) => k == 7 ? 0 : size * (hook ? .042f : .068f) * (k == 5 ? 1.18f : 1);
-                    P l = H(a) + i * edge * Width(j), r = H(b) + i * edge * Width(j + 1);
-                    for (int k = -1; k <= 1; k += 2)
-                    {
-                        P p = H(a) + normal * (k * .019f * size), q = H(b) + normal * (k * .019f * size);
-                        Cloth(l, r, q, p, i > 0 ? metal : C(0xe1f6ff));
-                        Rod(p, q, .006f * size, .006f * size, vein, 5);
-                    }
-                }
             }
         }
         void Bracer(Player hero, P elbow, P hand)
@@ -5661,14 +6659,16 @@ void main(){
         {
             P r = P.Normalize(P.Cross(look, Up)), u = P.Cross(r, look);
             float beat = Sat(me.Swing / .32f);
-            float swing = Sin(PI * beat), wind = Sat(me.Hold) + .46f * Sin(PI * Sat((beat - .64f) / .36f));
-            float gait = me.Moving ? Sin(me.Walk) : 0;
+            float swing = Sin(PI * beat), wind = Max(Sat(me.Hold), Sat(me.StrikeWind * 5)) + .46f * Sin(PI * Sat((beat - .64f) / .36f));
+            P gait = Motion(me.Swim ? SwimMotion : me.Moving ? me.Duck ? SneakMotion : WalkMotion : IdleMotion,
+                Cycle(me.Swim ? me.Stroke : me.Moving ? me.Walk : time * 2.6f));
+            P strike = Motion(StrikeMotion, 1 - beat);
             int weapon = me.Job != 0 && w.Nearby(me) is Node current ? w.Tool(current) : me.Weapon;
             foreach (int i in new[] { -1, 1 })
             {
                 P g = me.Anim > 0 ? Gesture(me.Pose, time, i) * .24f : P.Zero;
                 P hand = Eye + look * (.53f + g.Z + swing * .17f) + r * (i * .29f + g.X - i * (me.Block ? .2f : swing * .12f)) + u * (-.24f + g.Y + (me.Block ? .16f : 0) + .017f * Sin(me.Walk) + swing * .11f);
-                hand += r * .021f * gait + look * .024f * gait * i + u * (.005f * Sin(time * 3) - .021f * Abs(gait));
+                hand += PoseOffset(gait * .38f + (i == 1 ? strike * .54f : P.Zero), r, u, look);
                 if (i == 1)
                     hand += u * .081f * wind - look * .105f * wind + r * .061f * wind;
                 if (me.Swim)
@@ -5681,13 +6681,9 @@ void main(){
                 Rod(sleeve, hand, .098f, .063f, coat);
                 Rod(P.Lerp(sleeve, hand, .62f), P.Lerp(sleeve, hand, .8f), .083f, .076f, glove);
                 Rod(P.Lerp(sleeve, hand, .68f), P.Lerp(sleeve, hand, .733f), .084f, .082f, C(Gold));
-                Rock(hand, .08f, glove);
-                for (int j = -1; j <= 1; j++)
-                {
-                    P knuckle = hand + u * .049f + look * (j * .036f) - r * i * .026f;
-                    Rock(knuckle, .034f, Shade(0x514b67, me.Pos));
-                    Rock(knuckle + u * .025f, .016f, coat);
-                }
+                P handFacing = Flat(Unit(new V(look.X, look.Z)));
+                CharacterPart(ShellMesh, hand, handFacing, .081f, .075f, .097f, glove);
+                CharacterPart(HelmetMesh, hand + u * .048f - r * i * .025f, handFacing, .058f, .033f, .074f, coat);
                 Rock(hand - r * i * .065f + u * .012f, .039f, glove);
                 if (i < 0)
                 {
@@ -5702,26 +6698,65 @@ void main(){
                 if (i < 0 || weapon == 0 || me.Swim)
                     continue;
                 P tip = hand + look * (weapon == 9 ? .98f : .26f) + u * (.42f - swing * .43f) - r * swing * .26f - look * .135f * wind + u * .094f * wind;
-                Rod(hand - u * .16f, tip, .028f, .021f, C(0xad6037));
-                Rock(hand - u * .16f, .034f, glove);
-                for (int band = 0; band < 3; band++)
-                    Rod(P.Lerp(hand, tip, .68f + .06f * band), P.Lerp(hand, tip, .724f + .06f * band), .029f, .029f, C(band == 1 ? Gold : Ink));
-                if (weapon == 9)
-                    Rod(tip, tip + look * .23f, .058f, 0, C(0xc4d9d7));
-                if (weapon == 10)
-                {
-                    Rod(tip + r * .061f, tip - r * .066f, .058f, .052f, C(0x40516b), 8);
-                    Rod(tip - r * .045f, tip - r * .145f, .044f, .095f, C(0x8db4c4), 5);
-                    Rod(tip - r * .145f, tip - r * .165f, .095f, .102f, C(0xfafad8), 5);
-                }
-                if (weapon == 21)
-                    foreach (int side in new[] { -1, 1 })
-                        Rod(tip, tip + r * side * .21f - u * .08f, .055f, .006f, C(0x98b1bd), 6);
-                if (weapon == 11)
-                {
-                    Rod(hand, hand - u * .39f + look * .26f, .025f, .015f, C(0x835136));
-                    DrawLine3D(tip, hand - u * .39f + look * .26f, C(0xe4ddbb));
-                }
+                HeldEquipment(weapon, hand, tip, r, 1, wind);
+            }
+        }
+        void CrawlArch(V point)
+        {
+            P a = Ground(point);
+            Color stone = Shade(0x74756a, point), rubble = Shade(0x4b554b, point);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                P foot = a + P.UnitX * (side * 1.29f);
+                CharacterPart(ShellMesh, foot + Up * .62f, -P.UnitZ, .35f, .72f, .72f, stone);
+                Rock(foot + P.UnitX * side * .30f + Up * .20f, .29f, rubble);
+            }
+            CharacterPart(ShellMesh, a + Up * 1.48f, -P.UnitZ, 1.42f, .20f, .75f, stone);
+            if (D(point, me.Pos) < 9)
+                Labels.Add((point, 1.94f, "Низкий проход • Ctrl", 0x98d9bd));
+        }
+        void DrawProp(CarryProp prop)
+        {
+            P front = Flat(Dir(prop.Yaw));
+            P side = P.Cross(front, Up);
+            P a = Ground(prop.Pos) + Up * (prop.Y + .36f);
+            Color wood = Shade(0xae8051, prop.Pos), brace = Shade(0x545848, prop.Pos);
+            if (prop.Kind == 1)
+            {
+                Rod(a - Up * .33f, a + Up * .33f, .30f, .30f, wood, 12);
+                foreach (float height in new[] { -.23f, .23f })
+                    Rod(a + Up * height, a + Up * (height + .065f), .32f, .32f, brace, 12);
+                return;
+            }
+            if (prop.Kind == 2)
+            {
+                Rod(a - front * .42f - Up * .18f, a + front * .42f - Up * .18f, .17f, .13f, wood, 9);
+                Rod(a + front * .39f - Up * .18f, a + front * .43f - Up * .18f, .12f, .12f, C(0xd5a063), 9);
+                return;
+            }
+            CharacterPart(ShellMesh, a, front, .40f, .34f, .34f, wood);
+            for (int i = -1; i <= 1; i += 2)
+            {
+                P rail = a + side * (i * .27f) + front * .31f;
+                Rod(rail - Up * .24f, rail + Up * .23f, .038f, .038f, brace, 4);
+                Rod(rail - Up * .19f, rail - Up * .19f - front * .60f, .032f, .032f, brace, 4);
+            }
+        }
+        void CarryHands(P look)
+        {
+            var prop = w.Props.FirstOrDefault(item => item.Holder == me.Name);
+            if (prop == null)
+                return;
+            P side = P.Normalize(P.Cross(look, Up));
+            P toward = Flat(me.Face);
+            P center = Ground(prop.Pos) + Up * (prop.Y + .24f);
+            Color fabric = Shade(Palette[me.Hue], me.Pos), grip = Shade(0x293848, me.Pos);
+            for (int i = -1; i <= 1; i += 2)
+            {
+                P forearm = Eye + look * .37f + side * (.33f * i) - Up * .31f;
+                P hand = center + side * (i * (prop.Kind == 1 ? .27f : .37f)) - toward * .23f;
+                Rod(forearm, hand, .094f, .061f, fabric);
+                CharacterPart(ShellMesh, hand, toward, .077f, .073f, .10f, grip);
             }
         }
         public void Draw(World map, Player player, float yaw, float pitch, bool title)
@@ -5731,7 +6766,7 @@ void main(){
             Labels.Clear();
             time = (float)GetTime();
             forward = Dir(yaw);
-            range = (detail == 0 ? 66 : detail == 1 ? 93 : 122) * (w.Weather == 1 ? .56f : 1);
+            range = (detail == 0 ? 74 : detail == 1 ? 112 : 148) * (w.Weather == 1 ? .56f : 1);
             float daylight = Sat(.48f + 1.15f * Sin((w.Hour - 6) * PI / 12));
             light = .21f + .79f * daylight;
             if (w.Weather >= 2)
@@ -5772,8 +6807,12 @@ void main(){
                 sky = C(0x465180);
                 fog = C(0xffbf89);
             }
+#if GODOT_PORT
+            Raylib.SetSky(sky, fog);
+#else
             DrawRectangleGradientV(0, 0, 1280, 405, sky, fog);
             DrawRectangle(0, 405, 1280, 315, fog);
+#endif
             P look = Flat(forward * Cos(pitch), Sin(pitch));
             Eye = Flat(me.Pos, Max(w.Land(me.Pos), -.35f) + me.Y + (me.Down > 0 || me.Anim > 0 && me.Pose == 4 ? .44f : me.Duck ? 1.06f : 1.62f));
             if (me.Flying)
@@ -5827,10 +6866,26 @@ void main(){
             foreach (var h in w.Huts)
                 if (!title && Visible(h.Pos, 4))
                     Structure(h);
+            foreach (V gap in w.CrawlGaps())
+                if (Visible(gap, 3))
+                    CrawlArch(gap);
+            foreach (var prop in w.Props)
+                if (Visible(prop.Pos, 3))
+                    DrawProp(prop);
             foreach (var t in w.Drops)
                 if (Visible(t.Pos))
                 {
-                    Box(Ground(t.Pos) + Up * .27f, .65f, .55f, .5f, C(0xe8a543));
+                    P pack = Ground(t.Pos) + Up * .32f;
+                    P front = Flat(Dir(t.Pos.X));
+                    CharacterPart(ShellMesh, pack, front, .37f, .32f, .25f, Shade(0x976441, t.Pos));
+                    CharacterPart(HelmetMesh, pack + front * .19f - Up * .10f, front, .29f, .19f, .10f, Shade(0xc38d56, t.Pos));
+                    P across = P.Cross(front, Up);
+                    for (int i = -1; i <= 1; i += 2)
+                    {
+                        P strap = pack + across * (i * .17f) + front * .28f;
+                        Rod(strap - Up * .19f, strap + Up * .18f - front * .05f, .026f, .023f, C(0x423e31));
+                        Rock(strap, .047f, C(Gold));
+                    }
                     Labels.Add((t.Pos, 1, "Рюкзак", 0xffd388));
                 }
             foreach (var m in w.Mobs)
@@ -5864,7 +6919,12 @@ void main(){
                 Human(doll);
             }
             if (!title && me.Bite <= 0)
-                Hands(look);
+            {
+                if (me.Hauling)
+                    CarryHands(look);
+                else
+                    Hands(look);
+            }
             EndShaderMode();
             EndMode3D();
             if ((w.Weather >= 2 || local == 3) && local != 7)
@@ -5879,7 +6939,20 @@ void main(){
         }
     }
     static Font font, heavy;
-    const int White = 0xf5f2e7, Gold = 0xffbd54, Mint = 0x62f5ca, Gray = 0xc3c6d9, Ink = 0x19192e;
+    const int White = 0xf1eddd, Gold = 0xe9a960, Mint = 0x98d9bd, Gray = 0xb9c9bd, Ink = 0x152522;
+    const int Seam = 0x405d51, PanelFill = 0x253a32;
+    static void Plate(int x, int y, int width, int height, int color, int alpha)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+        int cut = Math.Min(8, Math.Min(width, height) / 3);
+        Color fill = C(color, alpha);
+        DrawRectangle(x + cut, y, width - cut * 2, height, fill);
+        DrawRectangle(x, y + cut, cut, height - cut, fill);
+        DrawRectangle(x + width - cut, y, cut, height - cut, fill);
+        DrawTriangle(new V(x + cut, y), new V(x, y + cut), new V(x + cut, y + cut), fill);
+        DrawTriangle(new V(x + width - cut, y + height - cut), new V(x + width - cut, y + height), new V(x + width, y + height - cut), fill);
+    }
     static bool Press(int key) => IsKeyPressed((K)key);
     static bool Held(int key) => IsKeyDown((K)key);
     static bool Click => IsMouseButtonPressed(MouseButton.Left);
@@ -5893,8 +6966,10 @@ void main(){
     static bool Button(string s, int x, int y, int w, int h = 38, bool primary = false)
     {
         bool over = CheckCollisionPointRec(GetMousePosition(), new Rectangle(x, y, w, h));
-        int bg = over ? Mint : primary ? Gold : 0x273b40;
-        Rect(x, y, w, h, bg, over || primary ? 255 : 234);
+        int bg = over ? Mint : primary ? Gold : PanelFill;
+        Plate(x, y, w, h, bg, over || primary ? 255 : 238);
+        if (!over && !primary)
+            Rect(x + 10, y + h - 2, w - 20, 1, Seam);
         Txt(s, x + w / 2, y + (h - 20) / 2, 19, over || primary ? Ink : White, true, primary);
         return over && Click;
     }
@@ -5902,8 +6977,15 @@ void main(){
     // Процедурный прибой, ночной гул, дождь и короткие сигналы без аудиофайлов.
     class Soundscape : IDisposable
     {
-        AudioStream output;
+        AudioStream output = default!;
+        readonly Dictionary<string, Sound> clips = new(StringComparer.Ordinal);
+        readonly Dictionary<string, (Music Music, float Gain)> beds = new(StringComparer.Ordinal);
+        static readonly string[] effectNames = ["step-earth", "step-sand", "step-stone", "step-wet", "swing",
+            "heavy-swing", "impact", "metal", "chest", "chop", "mine"];
+        static readonly string[] bedNames = ["forest", "surf", "cave"];
         int tick, lastStep;
+        bool heavySwing;
+        Player? tracked;
         float noise, thud, hit, chime;
         float prevSwing, prevFlash;
         int level;
@@ -5936,27 +7018,110 @@ void main(){
             };
         }
 
+        static string? AudioFile(string key, [System.Runtime.CompilerServices.CallerFilePath] string source = "")
+        {
+            string relative = Path.Combine("audio", key + ".wav");
+#if GODOT_PORT
+            string? nativeAsset = Raylib.FindProjectAsset(relative);
+            if (nativeAsset != null)
+                return nativeAsset;
+#endif
+            foreach (string root in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(source) ?? "", Directory.GetCurrentDirectory() })
+            {
+                string path = Path.Combine(root, relative);
+                if (File.Exists(path))
+                    return path;
+            }
+            return null;
+        }
         public Soundscape()
         {
             if (!IsAudioDeviceReady())
                 return;
+            foreach (string key in effectNames)
+                if (AudioFile(key) is string path)
+                {
+                    Sound clip = LoadSound(path);
+                    if (IsSoundValid(clip))
+                        clips.Add(key, clip);
+                }
+            foreach (string key in bedNames)
+                if (AudioFile(key) is string path)
+                {
+                    Music music = LoadMusicStream(path);
+                    if (!IsMusicValid(music))
+                        continue;
+                    music.Looping = true;
+                    SetMusicVolume(music, 0);
+                    PlayMusicStream(music);
+                    beds.Add(key, (music, 0));
+                }
             output = LoadAudioStream(16000, 16, 1);
             PlayAudioStream(output);
             ready = true;
+        }
+        bool PlayClip(string key, float volume, float pitch = 1)
+        {
+            if (!clips.TryGetValue(key, out Sound clip))
+                return false;
+            SetSoundPitch(clip, pitch);
+            SetSoundVolume(clip, volume);
+            if (volume > .001f)
+                PlaySound(clip);
+            return true;
+        }
+        bool PlayBed(string key, float gain, float volume, float blend)
+        {
+            if (!beds.TryGetValue(key, out var playing))
+                return false;
+            float next = playing.Gain + (gain - playing.Gain) * blend;
+            SetMusicVolume(playing.Music, next * volume);
+            UpdateMusicStream(playing.Music);
+            beds[key] = (playing.Music, next);
+            return true;
         }
         public unsafe void Render(World map, Player who, bool menu, float volume)
         {
             if (!ready)
                 return;
+            if (tracked != who)
+            {
+                tracked = who;
+                heard = who.AudioId;
+                lastStep = (int)(who.Walk / PI);
+                prevSwing = who.Swing;
+                prevFlash = who.Flash;
+                level = who.Level;
+                heavySwing = false;
+            }
+            if (who.StrikeWind > .27f)
+                heavySwing = true;
             if (who.Swing > prevSwing)
-                hit = 1;
-            if (who.Flash > prevFlash)
+            {
+                string sample = who.Job != 0 ? who.Weapon == 21 ? "mine" : "chop" : heavySwing ? "heavy-swing" : "swing";
+                if (!PlayClip(sample, volume * .60f))
+                    hit = 1;
+                heavySwing = false;
+            }
+            else if (who.StrikeWind <= 0)
+                heavySwing = false;
+            if (who.Flash > prevFlash && !PlayClip("impact", volume * .68f, .84f))
                 thud = 1;
             if (who.Level > level && level > 0)
                 chime = 1;
             int step = (int)(who.Walk / PI);
-            if (step != lastStep && who.Moving && who.Y == 0 && !who.Swim && !who.Raft)
-                thud = Max(thud, who.Duck ? .08f : .34f);
+            if (!menu && step != lastStep && who.Moving && who.Y == 0 && !who.Swim && !who.Raft && !who.Flying)
+            {
+                string surface = map.Inside(who.Pos) != null ? "step-stone" : map.Zone(who.Pos) switch
+                {
+                    0 => "step-sand",
+                    3 or 4 => "step-stone",
+                    5 => "step-wet",
+                    _ => map.Land(who.Pos) < .15f ? "step-wet" : "step-earth"
+                };
+                if (!PlayClip(surface, volume * (who.Duck ? .26f : .62f), Random.Shared.NextSingle() * .15f + .93f))
+                    thud = Max(thud, who.Duck ? .08f : .34f);
+            }
             lastStep = step;
             prevSwing = who.Swing;
             prevFlash = who.Flash;
@@ -5966,6 +7131,10 @@ void main(){
             bool boss = map.Mobs.Any(m => m.Boss && D(m.Pos, who.Pos) < 24);
             bool rain = map.Weather >= 2;
             bool cave = !menu && map.Inside(who.Pos) != null;
+            float crossfade = 1 - Exp(-2.2f * GetFrameTime());
+            bool terrainBed = PlayBed("forest", cave ? 0 : (1 - sea) * (rain ? .29f : .78f), volume, crossfade);
+            bool waterBed = PlayBed("surf", cave ? 0 : sea * .89f, volume, crossfade);
+            bool caveBed = PlayBed("cave", cave ? .82f : 0, volume, crossfade);
             bool wing = map.Mobs.Any(m => m.Kind == 9 && m.Wind > 0 && D(m.Pos, who.Pos) < 40);
             bool smash = map.Mobs.Any(m => m.Kind == 8 && m.Pounce > 0 && D(m.Pos, who.Pos) < 20);
             if (wing && !prevWing)
@@ -5978,7 +7147,19 @@ void main(){
             {
                 heard = who.AudioId;
                 cue = who.Cue;
-                cueAge = 0;
+                bool played = cue switch
+                {
+                    5 => PlayClip("impact", volume * .63f),
+                    6 => PlayClip("impact", volume * .83f, 1.16f),
+                    12 => PlayClip("metal", volume * .64f),
+                    13 => PlayClip("chest", volume * .73f),
+                    _ => false
+                };
+                if (!played)
+                {
+                    cue = cue == 12 ? 3 : cue == 13 ? 10 : cue;
+                    cueAge = 0;
+                }
             }
             if (inCave != cave)
             {
@@ -5995,7 +7176,8 @@ void main(){
                     float t = tick++ / 16000f;
                     float rnd = Random.Shared.NextSingle() * 2 - 1;
                     noise = noise * .955f + .045f * rnd;
-                    float sound = noise * (.1f + sea * (.3f + .22f * Sin(t * 1.14f))) + (rain ? .054f * rnd : 0);
+                    float sound = noise * ((terrainBed ? .022f : .1f) + sea * (waterBed ? .07f : .3f + .22f * Sin(t * 1.14f)))
+                        + (rain ? .054f * rnd : 0);
                     if (fire && rnd > .996f)
                         sound += .16f;
                     if (map.Night || boss || menu)
@@ -6020,7 +7202,8 @@ void main(){
                     if (cave)
                     {
                         float drip = t % 2.1f;
-                        sound += .045f * Sin(347 * t) + .088f * Exp(-drip * 14) * Sin((4650 + 10400 * drip) * drip);
+                        if (!caveBed)
+                            sound += .045f * Sin(347 * t) + .088f * Exp(-drip * 14) * Sin((4650 + 10400 * drip) * drip);
                         sound += Tone(cue, cueAge - .19f, rnd) * .27f;
                     }
                     cueAge += 1 / 16000f;
@@ -6033,6 +7216,10 @@ void main(){
         }
         public void Dispose()
         {
+            foreach (Sound clip in clips.Values)
+                UnloadSound(clip);
+            foreach (var bed in beds.Values)
+                UnloadMusicStream(bed.Music);
             if (ready)
                 UnloadAudioStream(output);
         }
@@ -6875,7 +8062,9 @@ void main(){
             Rect(751, 213, 390, 394, 0x192f35);
             Icon(id, 800, 265, 59);
             Txt(trade ? services[chosen] : bag ? Items[id] : recipes[chosen].Name, 847, 239, 24, White, false, true);
-            Txt(trade ? terms[chosen] : build ? "Чертёж" : $"В рюкзаке   × {p.Bag[id]}", 848, 272, 17, Gold);
+            int limit = Player.StackLimit(id);
+            Txt(trade ? terms[chosen] : build ? "Чертёж" : limit == int.MaxValue
+                ? $"В рюкзаке   × {p.Bag[id]}" : $"В рюкзаке   {p.Bag[id]} / {limit}", 848, 272, 17, Gold);
             if (trade)
             {
                 var t = town!;
@@ -6927,13 +8116,15 @@ void main(){
         static readonly string[] tabKeys = ["Tab", "I", "C", "B", "T", "K", "M", "J", "F1"];
         static void Tile(int x, int y, int width, int height, int color, int alpha = 245)
         {
-            DrawRectangleRounded(new Rectangle(x, y, width, height), .37f, 6, C(color, alpha));
+            Plate(x, y, width, height, color, alpha);
         }
         bool Glyph(int symbol, string hint, int x, int y, int width, int height, bool on = false, string key = "", bool enabled = true)
         {
             bool over = Over(x, y, width, height);
-            Tile(x, y, width, height, on ? Gold : over ? Mint : 0x43445c);
-            Tile(x + 2, y + 2, width - 4, height - 4, on ? 0x443146 : over ? 0x2a4552 : Ink, 255);
+            Tile(x, y, width, height, on ? Gold : over ? Mint : Seam);
+            Tile(x + 1, y + 1, width - 2, height - 2, on ? 0x4a3728 : over ? 0x345348 : Ink, 255);
+            if (on)
+                Rect(x + 10, y + height - 3, width - 20, 2, Gold);
             if (over)
                 tip = hint;
             Icon(symbol, x + width / 2 + (key == "" ? 0 : 15), y + height / 2, height - 10);
@@ -7093,10 +8284,16 @@ void main(){
             scene.mannequin.Hue = opt.Hue;
             scene.mannequin.Hat = opt.Hat;
             scene.Draw(intro, spectator, 2.88f + .09f * Sin((float)GetTime() * .18f), -.15f, true);
-            DrawRectangleGradientH(0, 0, 810, 720, C(0x07151d, 252), C(0x0b1923, 0));
-            Rect(44, 40, 44, 3, Gold);
-            Icon(38, 120, 40, 32);
-            Txt("LOST EDEN", 40, 62, 70, White, false, true);
+            DrawRectangleGradientH(0, 0, 790, 720, C(0x0c1a17, 253), C(0x142823, 0));
+            Tile(24, 152, 434, 438, Ink, 219);
+            Rect(46, 151, 386, 1, Seam);
+            Rect(46, 585, 386, 1, Seam);
+            DrawCircleLines(62, 50, 16, C(Gold));
+            DrawLineEx(new V(55, 57), new V(69, 43), 2, C(Gold));
+            Txt("БЕРЕГ ГОЛОСОВ", 89, 42, 17, Mint, false, true);
+            Txt("Lost Eden", 41, 65, 72, White, false, true);
+            Txt("ЭКСПЕДИЦИЯ", 46, 164, 15, Gold, false, true);
+            Rect(46, 445, 384, 1, Seam);
 
             Edit("name", "Имя выжившего", ref opt.Name, 46, 200, 215, 14);
             Edit("seed", "Seed мира", ref opt.Seed, 274, 200, 156, 8, true);
@@ -7119,7 +8316,7 @@ void main(){
                 Start(1);
                 return;
             }
-            if (Glyph(66, "Одиночная игра", 292, 380, 138, 48))
+            if (Button("Одиночная", 292, 380, 138, 48))
             {
                 Start(0);
                 return;
@@ -7317,19 +8514,13 @@ void main(){
         }
         void Bar(int x, int y, string caption, float value, float max, int col)
         {
-            Tile(x, y, 185, 23, Ink, 222);
-            Icon(caption switch
-            {
-                "Жизнь" => 33,
-                "Силы" => 34,
-                "Еда" => 5,
-                _ => 35
-            }, x + 15, y + 12, 20);
-            Tile(x + 32, y + 8, 106, 8, 0x44435a);
-            int length = (int)(106 * Sat(value / max));
+            Rect(x, y + 4, 3, 15, col);
+            Txt(caption, x + 10, y + 1, 14, White, false, true);
+            Txt(((int)Max(0, value)).ToString(), x + 163, y + 1, 15, White, true, true);
+            Rect(x + 62, y + 9, 81, 3, Seam);
+            int length = (int)(81 * Sat(value / max));
             if (length > 0)
-                Tile(x + 32, y + 8, length, 8, col);
-            Txt(((int)Max(0, value)).ToString(), x + 161, y + 3, 16, White, true, true);
+                Rect(x + 62, y + 9, length, 3, col);
         }
         void Hud()
         {
@@ -7391,6 +8582,19 @@ void main(){
                     bearing += 8;
                 Txt(new[] { "С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ" }[bearing], 640 + 51 * i, 28, 17, i == 0 ? Gold : Gray, true, true);
             }
+            if (p.Duck && !p.Flying && !p.Swim)
+                Txt("Скрытность • Ctrl", 22, 94, 17, Mint);
+            if (w.Round == 0 && w.Inside(p.Pos) == null)
+            {
+                var nearest = w.Hollows.Where(h => h.Id != 2).MinBy(h => V.DistanceSquared(w.CaveMouth(h), p.Pos));
+                if (nearest.Id != 0)
+                {
+                    V delta = w.CaveMouth(nearest) - p.Pos;
+                    int direction = ((int)Round(Atan2(delta.X, -delta.Y) * 4 / PI) + 8) % 8;
+                    Tile(678, 59, 219, 35, Ink, 216);
+                    Txt($"Пещера  {new[] { "С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ" }[direction]}  {(int)delta.Length()} м", 788, 68, 17, 0xbf96ff, true);
+                }
+            }
             int current = w.Zone(p.Pos);
             Tile(609, 59, 62, 43, Ink, 216);
             Icon(54 + current, 640, 80, 34);
@@ -7449,15 +8653,21 @@ void main(){
                 {
                     Tile(22, 330, 111, 35, Ink);
                     Icon(17, 43, 347, 25);
-                    Txt("I    " + p.Gear.Count + "/18", 62, 337, 16, Gold);
+                    Txt($"I    {p.Gear.Count}/{Player.GearLimit}", 62, 337, 16, Gold);
                 }
-                if (w.Shrine(p.Pos) is Vault v)
+                if (w.ChestNear(p.Pos) is { } chest)
+                {
+                    Tile(448, 451, 384, 39, Ink);
+                    Txt(chest.Cave.ChestOpened(chest.Index) ? "Сундук пуст" : "E    Взять ресурсы из сундука", 640, 461, 18, Gold, true);
+                }
+                else if (w.Shrine(p.Pos) is Vault v)
                 {
                     Tile(448, 451, 384, 39, Ink);
                     Icon(16, 475, 471, 26);
                     Txt(v.Ready > w.Time ? "Алтарь • " + (int)(v.Ready - w.Time) + " с" : w.Mode > 0 && !v.Beaten ? "Победите тролля" : "E    Кристалл и реликвия", 655, 461, 18, Gold, true);
                 }
             }
+            Tile(14, 574, 199, 110, Ink, 229);
             Bar(22, 582, "Жизнь", p.Hp, p.MaxHp, 0xf16a54);
             Bar(22, 607, "Силы", p.St, p.MaxSt, Mint);
             Bar(22, 632, "Еда", p.Food, 100, Gold);
@@ -7473,18 +8683,28 @@ void main(){
                 Txt($"Y   Рация   {(int)p.Battery} с   /   R • заряд", 33, 118, 16, Gold);
             if (audio.Talking || audio.Failed)
                 Txt(audio.Failed ? "Нет микрофона" : "V   В эфире", 34, 88, 18, Mint);
+            const int rack = 309;
+            Tile(rack, 634, 662, 63, Ink, 238);
+            Rect(rack + 13, 635, 636, 1, Seam);
             for (int i = 0; i < 10; i++)
             {
-                int n = i == 9 ? 21 : slots[i], x = 313 + i * 66;
+                int n = i == 9 ? 21 : slots[i], x = rack + 6 + i * 65;
                 bool active = n == p.Weapon && p.Bag[n] > 0;
-                Tile(x, 637, 61, 64, active ? Gold : 0x58556a, 215);
-                Tile(x + 2, 639, 57, 60, active ? 0x483342 : Ink, 250);
-                Icon(n, x + 30, 669, 40);
-                if (p.Bag[n] == 0)
-                    Tile(x + 1, 638, 59, 62, Ink, 146);
-                Txt(((i + 1) % 10).ToString(), x + 6, 641, 14, Gold, false, true);
+                if (i > 0)
+                    Rect(x, 646, 1, 36, Seam);
+                if (active)
+                {
+                    Tile(x + 3, 639, 59, 51, 0x4a3728);
+                    Rect(x + 10, 688, 45, 2, Gold);
+                }
+                Txt(((i + 1) % 10).ToString(), x + 8, 641, 13, active ? Gold : Gray, false, true);
                 if (p.Bag[n] > 0)
-                    Txt(p.Bag[n].ToString(), x + 50, 681, 14, White, true, true);
+                {
+                    Icon(n, x + 32, 665, 34);
+                    Txt(p.Bag[n].ToString(), x + 53, 677, 13, White, true, true);
+                }
+                else
+                    Rect(x + 26, 665, 13, 1, Seam);
             }
             for (int i = 0; i < 6; i++)
             {
@@ -7495,13 +8715,20 @@ void main(){
             }
 
             DrawCircle(640, 360, 4, C(Ink, 150));
-            DrawCircle(640, 360, 2, C(White));
+            DrawCircle(640, 360, 2, C(p.StrikeWind > 0 ? Gold : p.Block ? Mint : White));
+            if (p.StrikeWind > 0 || p.Block)
+                DrawCircleLines(640, 360, p.Block ? 10 : 8 + p.StrikeWind * 20, C(p.Block ? Mint : Gold, 210));
             string prompt = "";
             int symbol = 0;
             if (w.Party.Any(o => o.Down > 0 && o.Bite <= 0 && o != p && D(o.Pos, p.Pos) < 3))
             {
                 prompt = "E    Поднять друга";
                 symbol = 7;
+            }
+            else if (p.Hauling || w.LookProp(p) != null)
+            {
+                prompt = p.Hauling ? "Отпустите E • положить предмет" : "Удерживайте E • взять предмет";
+                symbol = 36;
             }
             else if (w.Drops.Any(t => D(t.Pos, p.Pos) < 3))
             {
@@ -7515,7 +8742,7 @@ void main(){
                 prompt = tool == 0 ? "E    Подобрать • " + w.Description(n1) :
                     p.Bag[tool] == 0 ? w.Description(n1) + "    /    C   Создать • " + Items[tool] :
                     V.Dot(Unit(n1.Pos - p.Pos), p.Face) < .42f ? "Повернитесь к объекту" :
-                    tool == 10 ? "Удерживайте E   •   Срубить дерево" : "Удерживайте E   •   Расколоть валун";
+                    tool == 10 ? "Удерживайте E   •   Срубить дерево" : "E удерживать • добыть   /   Пробел • забраться";
             }
             else if (w.Town(p) is Site shop && !w.Enemy(shop))
             {
@@ -7691,11 +8918,10 @@ void main(){
             }
             foreach (var hole in w.Hollows)
             {
-                V pin = Screen(hole.Pos);
-                if (zoom != 1 || D(hole.Pos, p.Pos) > 315)
-                    DrawCircleV(pin, zoom == 1 ? 5 : 2, C(0xbf96ff));
+                V pin = Screen(w.CaveMouth(hole));
+                DrawCircleV(pin, zoom == 1 ? 6 : 3, C(0xbf96ff));
                 if (D(pin, GetMousePosition()) < 6)
-                    tip = "Пещера";
+                    tip = "Пещера • вход с юга";
             }
             foreach (var plot in w.Atlas())
             {
@@ -7905,7 +9131,7 @@ void main(){
                 return;
             }
             var pick = p.Gear.Find(t => t.Id == selection) ?? p.Gear.LastOrDefault();
-            for (int i = 0; i < 18; i++)
+            for (int i = 0; i < Math.Max(Player.GearLimit, p.Gear.Count); i++)
             {
                 int x = 138 + i % 6 * 86, y = 173 + i / 6 * 96;
                 Relic? g = i < p.Gear.Count ? p.Gear[i] : null;
@@ -8089,9 +9315,11 @@ void main(){
                 case "Помощь":
                     string[] lines = [
                       "WASD   Ходьба     Shift   Бег     Ctrl   Красться     Пробел   Прыжок     Alt   Рывок",
-          "ЛКМ   Удар     Q   Удержать и отпустить для сильного удара     ПКМ   Блок",
-          "Блок в первые 0,26 с парирует удар. Красный круг предупреждает об атаке.",
-          "E   Собрать, поднять друга, использовать постройку или удочку у воды",
+          "ЛКМ   Удар с замахом     Q   Сильный удар     ПКМ   Блок только спереди",
+          "Парирование: поднимите блок перед попаданием. Огонь дракона обходите или уклоняйтесь.",
+          "Красный круг предупреждает об атаке. Ствол дерева закрывает обзор, но не глушит шум.",
+          "Ctrl   Пролезть под низкой аркой    Пробел у валуна   Забраться",
+          "E   Собрать или использовать    Удерживать E   Нести ящик, бочку или полено",
           "C   Крафт 3 × 3. ЛКМ добавляет, ПКМ убирает. Схемы можно сдвигать и отражать.",
           "I   Снаряжение и кузница. B   Строительство. E у убежища сохраняет точку появления.",
           "Костёр согревает и лечит. В C можно жарить мясо. Колодец даёт воду.",
@@ -8156,7 +9384,7 @@ void main(){
                     break;
             }
         }
-        public void Run(bool demo)
+        public IEnumerable<int> Run(bool demo)
         {
             int frames = 0;
             while (!WindowShouldClose() && !quit)
@@ -8178,7 +9406,7 @@ void main(){
                 {
                     try
                     {
-                        if (!waiting)
+                        if (!waiting && (!demo || frames < 107))
                             Controls(dt);
                         if (demo && frames == 65)
                         {
@@ -8227,7 +9455,7 @@ void main(){
                 EndDrawing();
                 if (demo)
                 {
-                    if (frames is >= 74 and <= 106 or 66 or 67 or 68 or 69 or 70 or 71 or 72 or 73 or 3 or 9 or 13 or 17 or 21 or 25 or 29 or 33 or 37 or 41 or 45 or 49 or 53 or >= 54 and <= 65)
+                    if (frames is >= 74 and <= 110 or 66 or 67 or 68 or 69 or 70 or 71 or 72 or 73 or 3 or 9 or 13 or 17 or 21 or 25 or 29 or 33 or 37 or 41 or 45 or 49 or 53 or >= 54 and <= 65)
                         TakeScreenshot("screen" + frames + ".png");
                     if (frames == 10)
                         panel = "Помощь";
@@ -8532,9 +9760,34 @@ void main(){
                         yaw = .35f;
                         pitch = -.42f;
                     }
-                    if (++frames > 106)
+                    if (frames == 106)
+                    {
+                        p.Flying = false;
+                        p.Pos = World.ShoreGap + V.UnitY * 4;
+                        p.Y = 0;
+                        w.Round = 0;
+                        yaw = 0;
+                        pitch = -.09f;
+                    }
+                    if (frames == 107)
+                    {
+                        p.Pos = World.ShoreGap + V.UnitY * .48f;
+                        p.Cmd = new Input { Crouch = true };
+                    }
+                    if (frames == 108)
+                    {
+                        p.Pos = Beach + new V(0, -17);
+                        p.Cmd = new Input { Work = true, Pitch = -.18f };
+                        p.LastInput = w.Time;
+                        w.Props.Add(new CarryProp { Pos = p.Pos - V.UnitY * 1.38f, Y = .85f, Holder = p.Name });
+                        pitch = -.18f;
+                    }
+                    if (frames == 109)
+                        p.Cmd = new Input();
+                    if (++frames > 110)
                         break;
                 }
+                yield return frames;
             }
             Stop();
             fx.Dispose();
@@ -8551,10 +9804,16 @@ void main(){
             Test();
             return;
         }
+        foreach (int _ in Play(args.Contains("--demo")))
+        {
+        }
+    }
+    internal static IEnumerable<int> Play(bool demo)
+    {
         SetConfigFlags(ConfigFlags.Msaa4xHint);
         InitWindow(1280, 720, "LOST EDEN  /  Bereg golosov");
         if (!IsWindowReady())
-            return;
+            yield break;
         SetExitKey(K.Null);
         SetTargetFPS(60);
         InitAudioDevice();
@@ -8570,7 +9829,8 @@ void main(){
         }
         font = Load("arial.ttf", "DejaVuSans.ttf");
         heavy = Load("arialbd.ttf", "DejaVuSans-Bold.ttf");
-        new UI().Run(args.Contains("--demo"));
+        foreach (int frame in new UI().Run(demo))
+            yield return frame;
         UnloadFont(font);
         UnloadFont(heavy);
         if (IsAudioDeviceReady())

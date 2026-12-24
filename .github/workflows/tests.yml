@@ -1,0 +1,46 @@
+name: Lost Eden tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Run built-in tests
+        run: dotnet run LostEden.cs -- --test
+
+  godot:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Download Godot 4.6 .NET
+        shell: pwsh
+        run: |
+          $uri = 'https://github.com/godotengine/godot-builds/releases/download/4.6-stable/Godot_v4.6-stable_mono_win64.zip'
+          curl.exe --fail --location --silent --show-error $uri --output "$env:RUNNER_TEMP/godot-net.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive "$env:RUNNER_TEMP/godot-net.zip" "$env:RUNNER_TEMP/godot-net"
+      - name: Build Godot project
+        run: dotnet build godot/LostEden.csproj
+      - name: Run tests inside Godot
+        shell: pwsh
+        run: |
+          $engine = Get-ChildItem "$env:RUNNER_TEMP/godot-net" -Recurse -Filter '*_console.exe' | Select-Object -First 1
+          if (-not $engine) { throw 'Godot console binary missing' }
+          & $engine.FullName --headless --path godot -- --test
+          exit $LASTEXITCODE
