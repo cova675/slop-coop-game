@@ -386,6 +386,10 @@ class Eden
             return accepted;
         }
         public float StrikeWind;
+        public float Mantle;
+        public bool Hauling;
+        [JsonIgnore] public V MantleFrom, MantleTo;
+        [JsonIgnore] public float MantleHeight, CarryPress;
         [JsonIgnore] public int PendingWeapon, PendingBlade;
         [JsonIgnore] public bool PendingHeavy;
         [JsonIgnore] public float PendingCharge;
@@ -488,6 +492,13 @@ class Eden
     class Drop
     {
         public V Pos; public int[] Bag = new int[Items.Length]; public int Xp;
+    }
+    class CarryProp
+    {
+        public V Pos, Drift;
+        public float Y, Fall, Yaw;
+        public int Kind;
+        public string Holder = "";
     }
     record struct Node(int Id, V Pos, int Type);
     record Falling(V Pos, V Direction, float At, float Height);
@@ -1011,6 +1022,7 @@ class Eden
         public List<Mob> Mobs = [];
         public List<Hut> Huts = [];
         public List<Drop> Drops = [];
+        public List<CarryProp> Props = [];
         public List<Falling> FallingTrees = [];
         public Dictionary<int, float> Progress = [];
         public const float Chase = 6;
@@ -1043,7 +1055,7 @@ class Eden
         {
             p.Job = 0;
             p.Effort = 0;
-            if (!p.Cmd.Work || p.Swim || p.Raft || p.Y > 0 || p.Down > 0 || p.Block || p.Wait > 0 ||
+            if (!p.Cmd.Work || p.Hauling || p.CarryPress > 0 || p.Swim || p.Raft || p.Y > 0 || p.Down > 0 || p.Block || p.Wait > 0 ||
                 p.Cmd.Charge || p.Bite > 0 || Time - p.LastInput > .4f || Nearby(p) is not Node target)
                 return;
             int tool = Tool(target);
@@ -1281,6 +1293,25 @@ class Eden
                 _ => Post(s, i)
             };
         }
+        public bool TrunkBetween(V from, V to)
+        {
+            V ray = to - from;
+            float length = ray.Length();
+            if (length < .6f)
+                return false;
+            V dir = ray / length;
+            for (float sample = Math.Min(2, length * .5f); sample < length; sample += 4)
+                foreach (var node in Nodes(from + dir * sample, 1))
+                {
+                    if (node.Type != 0 || Tool(node) != 10)
+                        continue;
+                    float along = V.Dot(node.Pos - from, dir);
+                    if (along > .22f && along < length - .19f
+                        && V.DistanceSquared(node.Pos, from + dir * along) < .42f * .42f)
+                        return true;
+                }
+            return false;
+        }
         bool Detect(Player p, V observer, float yaw, float range)
         {
             V delta = p.Pos - observer;
@@ -1289,7 +1320,8 @@ class Eden
             if (loud && distance < range * .68f)
                 return true;
             float sight = p.Duck ? range * (p.Lamp ? .82f : Night ? .37f : .56f) / (1 + p.Skill[6] * .12f) : range;
-            return distance < sight && (distance < 3 || V.Dot(Unit(delta), Dir(yaw)) > .2f) && ClearPath(observer, p.Pos);
+            return distance < sight && (distance < 3 || V.Dot(Unit(delta), Dir(yaw)) > .2f)
+                && ClearPath(observer, p.Pos) && !TrunkBetween(observer, p.Pos);
         }
         void Patrol(float dt)
         {
@@ -1302,7 +1334,8 @@ class Eden
                 if (near && Enemy(s) && Mode > 0)
                 {
                     foe = Party.Where(o => !o.Flying && o.Down <= 0 && o.Hp > 0 && D(s.Pos, o.Pos) < (s.Pursue > 0 ? 166 : 49)
-                            && (s.Pursue > 0 || !o.Duck || s.People.Take(5).Any(g => g.Rest <= 0 && Detect(o, g.Pos, g.Yaw, 38))))
+                            && (s.Pursue > 0 || s.People.Take(5).Any(g => g.Rest <= 0 &&
+                                (o.Duck ? Detect(o, g.Pos, g.Yaw, 38) : !TrunkBetween(g.Pos, o.Pos)))))
                         .MinBy(o => D(o.Pos, s.Pos));
                     if (foe != null && (D(s.Pos, foe.Pos) < 49 || s.People.Take(5).Any(g => g.Rest <= 0 && D(g.Pos, foe.Pos) < 20)))
                     {
@@ -1586,7 +1619,8 @@ class Eden
             }
             Array.Resize(ref p.Bag, Items.Length);
             p.Job = 0;
-            p.Effort = p.StrikeWind = 0;
+            p.Effort = p.StrikeWind = p.Mantle = p.CarryPress = 0;
+            p.Hauling = false;
             p.Hue = Math.Clamp(hue, 0, 5);
             p.Hat = Math.Clamp(hat, 0, 3);
             p.Cmd = new()
@@ -1791,6 +1825,176 @@ class Eden
                 if (!Cut.ContainsKey(-1 - i))
                     yield return new(-1 - i, Beach + new V(-2.5f + i, -2 - Abs(i - 2) * .48f), new[] { 0, 3, 0, 1, 2, 1 }[i]);
         }
+        public static V ShoreGap => Beach + new V(10, -15);
+        public IEnumerable<V> CrawlGaps()
+        {
+            yield return ShoreGap;
+            foreach (var cave in Vaults)
+                if (cave.Id != 2)
+                    yield return cave.Spine(5);
+        }
+        public bool LowClearance(V pos)
+        {
+            foreach (V gap in CrawlGaps())
+            {
+                V offset = V.Abs(pos - gap);
+                if (offset.X < 1.03f && offset.Y < .75f)
+                    return true;
+            }
+            return false;
+        }
+        bool CrawlPier(V pos)
+        {
+            foreach (V gap in CrawlGaps())
+            {
+                V offset = V.Abs(pos - gap);
+                if (offset.X is >= 1.03f and < 1.64f && offset.Y < .76f)
+                    return true;
+            }
+            return false;
+        }
+        bool GapOnPath(V from, V to)
+        {
+            float distance = D(from, to);
+            int steps = Math.Max(1, (int)Ceiling(distance / .38f));
+            for (int i = 1; i <= steps; i++)
+                if (LowClearance(V.Lerp(from, to, i / (float)steps)))
+                    return true;
+            return false;
+        }
+        const float BoulderStep = .99f;
+        float BoulderFloor(V pos)
+        {
+            foreach (var node in Nodes(pos, 1))
+                if (node.Type == 1 && Tool(node) == 21 && V.DistanceSquared(pos, node.Pos) < .78f * .78f)
+                    return Land(node.Pos) + BoulderStep;
+            return float.NegativeInfinity;
+        }
+        bool TryMantle(Player p)
+        {
+            V to = V.Zero;
+            float top = 0, nearest = 2.45f;
+            foreach (var node in Nodes(p.Pos, 1))
+            {
+                V delta = node.Pos - p.Pos;
+                float distance = delta.Length();
+                if (node.Type != 1 || Tool(node) != 21 || distance >= nearest || distance < .79f
+                    || V.Dot(Unit(delta), p.Face) < .65f || !ClearPath(p.Pos, node.Pos) || GapOnPath(p.Pos, node.Pos)
+                    || BodyBlocked(p.Pos, node.Pos, p))
+                    continue;
+                float height = Land(node.Pos) + BoulderStep;
+                float rise = height - (Land(p.Pos) + p.Y);
+                if (rise < .35f || rise > 1.65f)
+                    continue;
+                to = node.Pos;
+                nearest = distance;
+                top = height;
+            }
+            if (nearest >= 2.45f)
+                return false;
+            p.Mantle = .34f;
+            p.MantleFrom = p.Pos;
+            p.MantleTo = to;
+            p.MantleHeight = top;
+            p.Vy = 0;
+            p.St -= 12;
+            p.Tell("Подъём на валун");
+            return true;
+        }
+        public CarryProp? LookProp(Player p)
+        {
+            CarryProp? closest = null;
+            float distance = 3.1f;
+            foreach (var prop in Props)
+            {
+                float gap = D(p.Pos, prop.Pos);
+                if (prop.Holder.Length > 0 || gap >= distance || V.Dot(Unit(prop.Pos - p.Pos), p.Face) < .64f
+                    || !ClearPath(p.Pos, prop.Pos) || TrunkBetween(p.Pos, prop.Pos))
+                    continue;
+                float eye = Land(p.Pos) + p.Y + (p.Duck ? 1.06f : 1.62f);
+                float height = Land(prop.Pos) + prop.Y + .34f;
+                if (Abs(eye + Math.Clamp(Tan(p.Pitch) * gap, -4, 4) - height) > 1.45f)
+                    continue;
+                closest = prop;
+                distance = gap;
+            }
+            return closest;
+        }
+        void SeedProps()
+        {
+            if (Props.Count != 0)
+                return;
+            for (int i = 0; i < 5; i++)
+            {
+                V q = Beach + new V(i % 2 == 0 ? 3.7f + i : -4.5f - i, -8.5f - i * 2.15f);
+                if (Land(q) > -.15f && !Solid(q))
+                    Props.Add(new CarryProp { Pos = q, Kind = i % 3, Yaw = i * .73f });
+            }
+        }
+        void MoveProps(float dt)
+        {
+            foreach (var p in Party)
+            {
+                var carried = Props.Find(prop => prop.Holder.Length > 0 && prop.Holder == p.Name);
+                bool hold = p.Name.Length > 0 && p.Cmd.Work && !p.Flying && !p.Swim && !p.Raft && p.Down <= 0 && p.Mantle <= 0
+                    && Time - p.LastInput < .4f;
+                p.Hauling = carried != null && hold;
+                if (!hold)
+                {
+                    p.CarryPress = 0;
+                    continue;
+                }
+                if (carried != null)
+                    continue;
+                var prop = LookProp(p);
+                p.CarryPress = prop == null ? 0 : p.CarryPress + dt;
+                if (prop != null && p.CarryPress >= .19f)
+                {
+                    prop.Holder = p.Name;
+                    p.Hauling = true;
+                    p.CarryPress = 0;
+                }
+            }
+            foreach (var prop in Props)
+            {
+                Player? owner = prop.Holder.Length == 0 ? null : Party.Find(p => p.Name == prop.Holder && p.Hauling);
+                if (owner != null)
+                {
+                    V target = owner.Pos + owner.Face * 1.38f;
+                    if (D(prop.Pos, owner.Pos) < 3.4f && !Solid(target) && ClearPath(owner.Pos, target)
+                        && ClearPath(prop.Pos, target) && !TrunkBetween(owner.Pos, target) && !GapOnPath(prop.Pos, target))
+                    {
+                        prop.Pos = V.Lerp(prop.Pos, target, Sat(dt * 16));
+                        prop.Y = Max(0, Land(owner.Pos) + owner.Y + (owner.Duck ? .57f : .91f)
+                            + Sin(owner.Pitch) * .63f - Land(prop.Pos));
+                        prop.Yaw = owner.Yaw + PI;
+                        prop.Fall = 0;
+                        prop.Drift = owner.Drift * .3f;
+                        continue;
+                    }
+                    owner.Hauling = false;
+                }
+                prop.Holder = "";
+                if (prop.Y <= 0 && prop.Drift.LengthSquared() < .001f)
+                    continue;
+                V q = prop.Pos + prop.Drift * dt;
+                if (!Solid(q) && !TrunkBetween(prop.Pos, q) && !GapOnPath(prop.Pos, q))
+                {
+                    prop.Y += Land(prop.Pos) - Land(q);
+                    prop.Pos = q;
+                }
+                else
+                    prop.Drift *= -.22f;
+                prop.Fall -= 14 * dt;
+                prop.Y += prop.Fall * dt;
+                if (prop.Y <= 0)
+                {
+                    prop.Y = 0;
+                    prop.Fall = prop.Fall < -1.5f ? -prop.Fall * .25f : 0;
+                    prop.Drift *= Max(0, 1 - 7 * dt);
+                }
+            }
+        }
         public Node? Nearby(Player p) => Nodes(p.Pos, 1).Where(n => D(n.Pos, p.Pos) < 3.35f && V.Dot(Unit(n.Pos - p.Pos), p.Face) > -.15f)
            .OrderBy(n => D(n.Pos, p.Pos + p.Face * 1.4f)).Cast<Node?>().FirstOrDefault();
         public Site? Town(Player p) => Sites.FirstOrDefault(s => D(s.Pos, p.Pos) < 23 || s.People.Any(n => n.Rest <= 0 && D(n.Pos, p.Pos) < 2.8f));
@@ -1946,8 +2150,11 @@ class Eden
                 case "jump":
                     if (p.Swim || p.Raft)
                         break;
-                    if (!p.Flying && p.Y == 0 && p.St >= 8)
+                    if (!p.Flying && !p.Hauling && p.Mantle <= 0 && !LowClearance(p.Pos)
+                        && p.Y <= Max(0, BoulderFloor(p.Pos) - Land(p.Pos)) + .02f && p.St >= 8)
                     {
+                        if (p.St >= 12 && TryMantle(p))
+                            break;
                         p.Vy = 5.8f;
                         p.St -= 8;
                     }
@@ -2225,6 +2432,11 @@ class Eden
                         p.NextGoal = 2;
                     break;
                 case "interact":
+                    if (p.Hauling || LookProp(p) != null)
+                    {
+                        p.Tell("Удерживайте E • взять предмет");
+                        return;
+                    }
                     if (ChestNear(p.Pos) is { } chest)
                     {
                         if (chest.Cave.ChestOpened(chest.Index))
@@ -2346,7 +2558,7 @@ class Eden
         void Strike(Player p, bool heavy)
         {
             float cost = heavy ? 32 : 16;
-            if (p.Wait > 0 || p.StrikeWind > 0 || p.Evade > 0 || p.Block || p.Flying || p.Swim || p.Raft)
+            if (p.Wait > 0 || p.StrikeWind > 0 || p.Evade > 0 || p.Block || p.Flying || p.Swim || p.Raft || p.Hauling || p.Mantle > 0)
                 return;
             if (p.St < cost)
             {
@@ -2488,7 +2700,8 @@ class Eden
             p.Job = 0;
             p.Swim = p.Raft = false;
             p.Drift = V.Zero;
-            p.Down = p.Bleed = p.Cold = p.Y = p.Vy = p.StrikeWind = 0;
+            p.Down = p.Bleed = p.Cold = p.Y = p.Vy = p.StrikeWind = p.Mantle = p.CarryPress = 0;
+            p.Hauling = false;
             p.St = p.MaxSt * .7f;
             p.Weapon = 0;
             p.Hp = p.MaxHp;
@@ -2565,16 +2778,33 @@ class Eden
                 p.Effort = 0;
                 return;
             }
-            p.Duck = c.Crouch && !p.Ride;
+            if (p.Mantle > 0)
+            {
+                p.Mantle = Max(0, p.Mantle - dt);
+                float progress = 1 - p.Mantle / .34f;
+                float smooth = progress * progress * (3 - 2 * progress);
+                p.Pos = V.Lerp(p.MantleFrom, p.MantleTo, smooth);
+                float start = Land(p.MantleFrom);
+                float height = start + (p.MantleHeight - start) * smooth + .24f * Sin(progress * PI);
+                p.Y = Max(0, height - Land(p.Pos));
+                p.Moving = false;
+                return;
+            }
+            bool squeezing = LowClearance(p.Pos);
+            p.Duck = squeezing || c.Crouch && !p.Ride;
+            if (squeezing)
+                p.Ride = false;
             p.Block = c.Block && p.St >= 8 && p.StrikeWind <= 0 && p.Evade <= 0 && p.Wait <= .12f;
             p.Guard = p.Block ? p.Guard + dt : 0;
             p.Hold = c.Charge ? Min(1, p.Hold + dt) : 0;
             V dir = Unit(c.Z * p.Face + c.X * Dir(p.Yaw + PI / 2));
             p.Moving = dir != V.Zero;
-            bool sprint = c.Sprint && !p.Block && p.StrikeWind <= 0 && !p.Duck && p.St > 1 && p.Moving;
+            bool sprint = c.Sprint && !p.Hauling && !p.Block && p.StrikeWind <= 0 && !p.Duck && p.St > 1 && p.Moving;
             float speed = (p.Duck ? 2 : sprint ? 8 : p.Block ? 2.5f : 4.7f) + p.Skill[7] * .55f;
-            if (p.StrikeWind > 0)
+            if (p.StrikeWind > 0 || p.Hauling)
                 speed *= .58f;
+            if (squeezing)
+                speed = Min(speed, 1.52f);
             int zone = Zone(p.Pos);
             bool sea = Land(p.Pos) < -.95f;
             if (sea)
@@ -2596,7 +2826,10 @@ class Eden
                 speed = 0;
             p.Drift = sea ? V.Lerp(p.Drift, dir * speed, Sat(4.7f * dt)) : dir * speed;
             V q = p.Pos + p.Drift * dt;
-            if (q.Length() < 8140 && !Solid(q))
+            bool Fits(V from, V to) => !Solid(to) && !CrawlPier(to)
+                && (p.Duck && !p.Hauling && p.Y < .18f || !GapOnPath(from, to));
+            float oldFloor = Land(p.Pos);
+            if (q.Length() < 8140 && Fits(p.Pos, q))
             {
                 if (!sea)
                 {
@@ -2606,6 +2839,8 @@ class Eden
                         if (tool == 0)
                             continue;
                         float margin = tool == 10 ? .43f : .97f;
+                        if (tool == 21 && oldFloor + p.Y >= Land(n.Pos) + BoulderStep - .17f)
+                            continue;
                         if (D(n.Pos, q) < margin)
                         {
                             V normal = Unit(q - n.Pos);
@@ -2616,9 +2851,9 @@ class Eden
                     }
                 }
                 q = SlidePastBodies(p, q);
-                if (q != p.Pos && !Solid(q))
+                if (q != p.Pos && Fits(p.Pos, q))
                 {
-                    float diff = Land(q) - Land(p.Pos);
+                    float diff = Land(q) - oldFloor;
                     if (diff > 1.3f && At(q) is Trace bridge && bridge.Bridge && Abs(q.Y - bridge.Pos.Y) < 2.1f)
                         q = p.Pos;
                     if (diff > dt * speed * 1.1f && diff > .1f)
@@ -2629,13 +2864,16 @@ class Eden
                         p.Flash = .2f;
                     }
                     p.Pos = q;
+                    if (p.Y > 0)
+                        p.Y = Max(0, p.Y + oldFloor - Land(q));
                 }
             }
             if (p.Moving)
                 p.Walk += speed * dt * 2;
             p.Vy -= 15 * dt;
-            p.Y = Max(0, p.Y + p.Vy * dt);
-            if (p.Y == 0)
+            float support = Max(0, BoulderFloor(p.Pos) - Land(p.Pos));
+            p.Y = Max(support, p.Y + p.Vy * dt);
+            if (p.Y <= support)
                 p.Vy = 0;
             Sea(p, dt);
             if (p.Bite > 0)
@@ -2687,7 +2925,9 @@ class Eden
                 return;
             if (m.Kind >= 8)
             {
-                if (m.Wind > 0 || !p.Duck || Detect(p, m.Pos, m.Yaw, m.Kind == 9 ? 64 : 28))
+                if (m.Wind > 0 || (p.Duck
+                    ? Detect(p, m.Pos, m.Yaw, m.Kind == 9 ? 64 : 28)
+                    : d < (m.Kind == 9 ? 64 : 28) && !TrunkBetween(m.Pos, p.Pos)))
                     Giant(m, p, dt, d);
                 return;
             }
@@ -2845,6 +3085,7 @@ class Eden
         {
             Time += dt;
             Stream();
+            SeedProps();
             VaultTick();
             TrialStep();
             foreach (var adventurer in Party)
@@ -2855,6 +3096,7 @@ class Eden
                 Move(p, dt);
                 AdvanceStrike(p, dt);
             }
+            MoveProps(dt);
             if (Progress.Count > 0)
                 foreach (int id in Progress.Keys.ToArray())
                     if (!Party.Any(o => o.Job == id))
@@ -3581,6 +3823,46 @@ class Eden
             world.Action(player, heavy ? "heavy" : "hit", 0);
             world.AdvanceStrike(player, 1);
         }
+
+        var traversal = World.Create(714, 0);
+        var explorer = traversal.Enter("Explorer", 0, 0);
+        var terrainNodes = traversal.Nodes(Beach, 14).Where(n => D(n.Pos, Beach) > 10 && traversal.Land(n.Pos) > 2).ToList();
+        var cover = terrainNodes.First(n => traversal.Tool(n) == 10);
+        V sightFrom = cover.Pos + V.UnitY * 2.2f, sightTo = cover.Pos - V.UnitY * 2.2f;
+        Check(traversal.TrunkBetween(sightFrom, sightTo) && !traversal.TrunkBetween(sightFrom + V.UnitX, sightTo + V.UnitX),
+            "tree trunk blocks the direct sight line");
+        var boulder = terrainNodes.First(n => traversal.Tool(n) == 21);
+        explorer.Pos = boulder.Pos + V.UnitY * 1.55f;
+        traversal.Action(explorer, "jump", 0);
+        Check(explorer.Mantle > 0, "jump next to a boulder starts a mantle");
+        for (int i = 0; i < 9; i++)
+            traversal.Tick(.05f);
+        Check(D(explorer.Pos, boulder.Pos) < .04f && explorer.Y > .85f, "mantle leaves the player standing on the rock");
+        explorer.Pos = World.ShoreGap + V.UnitY * 1.7f;
+        explorer.Y = 0;
+        explorer.Cmd = new Input { Z = 1 };
+        for (int i = 0; i < 22; i++)
+            traversal.Tick(.05f);
+        Check(explorer.Pos.Y > World.ShoreGap.Y + .7f, "standing player cannot pass below the low lintel");
+        explorer.Cmd.Crouch = true;
+        for (int i = 0; i < 32; i++)
+            traversal.Tick(.05f);
+        Check(explorer.Pos.Y < World.ShoreGap.Y - .74f, "crouching player clears the low passage");
+        explorer.Pos = Beach + new V(0, -17);
+        explorer.Cmd = new Input { Work = true };
+        traversal.Props.Clear();
+        var crate = new CarryProp { Pos = explorer.Pos - V.UnitY * 1.35f };
+        traversal.Props.Add(crate);
+        for (int i = 0; i < 6; i++)
+        {
+            explorer.LastInput = traversal.Time;
+            traversal.Tick(.05f);
+        }
+        Check(crate.Holder == explorer.Name && explorer.Hauling && crate.Y > .3f, "holding interaction lifts a world prop");
+        explorer.Cmd.Work = false;
+        for (int i = 0; i < 20; i++)
+            traversal.Tick(.05f);
+        Check(crate.Holder == "" && crate.Y == 0 && !explorer.Hauling, "releasing interaction drops the object back onto the ground");
 
         var sparring = World.Create(714, 0);
         V stage = Beach + new V(0, -17);
@@ -6278,7 +6560,9 @@ void main(){
                 P g = pose < 0 ? new P(0, 0, -step) : Gesture(pose, time, i) * Sat(p.Anim * 4) * Sat((3.5f - p.Anim) * 5);
                 P hand = shoulder + r * (i * .37f + g.X) + Up * (g.Y - .37f) + f * (.27f + g.Z + (p.Swing > 0 ? .48f : 0));
                 hand -= f * (p.Swing > 0 ? .48f : 0);
-                if (p.Block)
+                if (p.Hauling)
+                    hand = shoulder + f * .62f + r * i * .36f - Up * .36f;
+                else if (p.Block)
                     hand = shoulder + f * .42f + r * i * .178f + Up * .07f;
                 else if (i == 1)
                     hand += PoseOffset(strike, r, Up, f) + (Up * .35f - f * .24f) * prep;
@@ -6289,9 +6573,9 @@ void main(){
                 Rock(hand, .15f, pants);
                 Rock(hand - r * i * .108f + Up * .058f, .077f, Shade(0xffb14d, q));
                 Bracer(p, elbow, hand);
-                if (i == 1 && weapon == 0 && p.Blade > 0)
+                if (i == 1 && !p.Hauling && weapon == 0 && p.Blade > 0)
                     DungeonBlade(hand, Up * (.69f - attack * .92f) + f * (.46f + .58f * attack), r, p.Blade, 1.35f);
-                if (i == 1 && weapon > 0)
+                if (i == 1 && !p.Hauling && weapon > 0)
                 {
                     P tip = hand + Up * (.75f - attack * .83f) + f * (.28f + .47f * attack - .55f * prep);
                     HeldEquipment(weapon, hand, tip, r, 1.25f, prep);
@@ -6417,6 +6701,64 @@ void main(){
                 HeldEquipment(weapon, hand, tip, r, 1, wind);
             }
         }
+        void CrawlArch(V point)
+        {
+            P a = Ground(point);
+            Color stone = Shade(0x74756a, point), rubble = Shade(0x4b554b, point);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                P foot = a + P.UnitX * (side * 1.29f);
+                CharacterPart(ShellMesh, foot + Up * .62f, -P.UnitZ, .35f, .72f, .72f, stone);
+                Rock(foot + P.UnitX * side * .30f + Up * .20f, .29f, rubble);
+            }
+            CharacterPart(ShellMesh, a + Up * 1.48f, -P.UnitZ, 1.42f, .20f, .75f, stone);
+            if (D(point, me.Pos) < 9)
+                Labels.Add((point, 1.94f, "Низкий проход • Ctrl", 0x98d9bd));
+        }
+        void DrawProp(CarryProp prop)
+        {
+            P front = Flat(Dir(prop.Yaw));
+            P side = P.Cross(front, Up);
+            P a = Ground(prop.Pos) + Up * (prop.Y + .36f);
+            Color wood = Shade(0xae8051, prop.Pos), brace = Shade(0x545848, prop.Pos);
+            if (prop.Kind == 1)
+            {
+                Rod(a - Up * .33f, a + Up * .33f, .30f, .30f, wood, 12);
+                foreach (float height in new[] { -.23f, .23f })
+                    Rod(a + Up * height, a + Up * (height + .065f), .32f, .32f, brace, 12);
+                return;
+            }
+            if (prop.Kind == 2)
+            {
+                Rod(a - front * .42f - Up * .18f, a + front * .42f - Up * .18f, .17f, .13f, wood, 9);
+                Rod(a + front * .39f - Up * .18f, a + front * .43f - Up * .18f, .12f, .12f, C(0xd5a063), 9);
+                return;
+            }
+            CharacterPart(ShellMesh, a, front, .40f, .34f, .34f, wood);
+            for (int i = -1; i <= 1; i += 2)
+            {
+                P rail = a + side * (i * .27f) + front * .31f;
+                Rod(rail - Up * .24f, rail + Up * .23f, .038f, .038f, brace, 4);
+                Rod(rail - Up * .19f, rail - Up * .19f - front * .60f, .032f, .032f, brace, 4);
+            }
+        }
+        void CarryHands(P look)
+        {
+            var prop = w.Props.FirstOrDefault(item => item.Holder == me.Name);
+            if (prop == null)
+                return;
+            P side = P.Normalize(P.Cross(look, Up));
+            P toward = Flat(me.Face);
+            P center = Ground(prop.Pos) + Up * (prop.Y + .24f);
+            Color fabric = Shade(Palette[me.Hue], me.Pos), grip = Shade(0x293848, me.Pos);
+            for (int i = -1; i <= 1; i += 2)
+            {
+                P forearm = Eye + look * .37f + side * (.33f * i) - Up * .31f;
+                P hand = center + side * (i * (prop.Kind == 1 ? .27f : .37f)) - toward * .23f;
+                Rod(forearm, hand, .094f, .061f, fabric);
+                CharacterPart(ShellMesh, hand, toward, .077f, .073f, .10f, grip);
+            }
+        }
         public void Draw(World map, Player player, float yaw, float pitch, bool title)
         {
             w = map;
@@ -6524,6 +6866,12 @@ void main(){
             foreach (var h in w.Huts)
                 if (!title && Visible(h.Pos, 4))
                     Structure(h);
+            foreach (V gap in w.CrawlGaps())
+                if (Visible(gap, 3))
+                    CrawlArch(gap);
+            foreach (var prop in w.Props)
+                if (Visible(prop.Pos, 3))
+                    DrawProp(prop);
             foreach (var t in w.Drops)
                 if (Visible(t.Pos))
                 {
@@ -6571,7 +6919,12 @@ void main(){
                 Human(doll);
             }
             if (!title && me.Bite <= 0)
-                Hands(look);
+            {
+                if (me.Hauling)
+                    CarryHands(look);
+                else
+                    Hands(look);
+            }
             EndShaderMode();
             EndMode3D();
             if ((w.Weather >= 2 || local == 3) && local != 7)
@@ -8372,6 +8725,11 @@ void main(){
                 prompt = "E    Поднять друга";
                 symbol = 7;
             }
+            else if (p.Hauling || w.LookProp(p) != null)
+            {
+                prompt = p.Hauling ? "Отпустите E • положить предмет" : "Удерживайте E • взять предмет";
+                symbol = 36;
+            }
             else if (w.Drops.Any(t => D(t.Pos, p.Pos) < 3))
             {
                 prompt = "E    Забрать рюкзак";
@@ -8384,7 +8742,7 @@ void main(){
                 prompt = tool == 0 ? "E    Подобрать • " + w.Description(n1) :
                     p.Bag[tool] == 0 ? w.Description(n1) + "    /    C   Создать • " + Items[tool] :
                     V.Dot(Unit(n1.Pos - p.Pos), p.Face) < .42f ? "Повернитесь к объекту" :
-                    tool == 10 ? "Удерживайте E   •   Срубить дерево" : "Удерживайте E   •   Расколоть валун";
+                    tool == 10 ? "Удерживайте E   •   Срубить дерево" : "E удерживать • добыть   /   Пробел • забраться";
             }
             else if (w.Town(p) is Site shop && !w.Enemy(shop))
             {
@@ -8959,8 +9317,9 @@ void main(){
                       "WASD   Ходьба     Shift   Бег     Ctrl   Красться     Пробел   Прыжок     Alt   Рывок",
           "ЛКМ   Удар с замахом     Q   Сильный удар     ПКМ   Блок только спереди",
           "Парирование: поднимите блок перед попаданием. Огонь дракона обходите или уклоняйтесь.",
-          "Блок в первые 0,26 с парирует удар. Красный круг предупреждает об атаке.",
-          "E   Собрать, поднять друга, использовать постройку или удочку у воды",
+          "Красный круг предупреждает об атаке. Ствол дерева закрывает обзор, но не глушит шум.",
+          "Ctrl   Пролезть под низкой аркой    Пробел у валуна   Забраться",
+          "E   Собрать или использовать    Удерживать E   Нести ящик, бочку или полено",
           "C   Крафт 3 × 3. ЛКМ добавляет, ПКМ убирает. Схемы можно сдвигать и отражать.",
           "I   Снаряжение и кузница. B   Строительство. E у убежища сохраняет точку появления.",
           "Костёр согревает и лечит. В C можно жарить мясо. Колодец даёт воду.",
@@ -9047,7 +9406,7 @@ void main(){
                 {
                     try
                     {
-                        if (!waiting)
+                        if (!waiting && (!demo || frames < 107))
                             Controls(dt);
                         if (demo && frames == 65)
                         {
@@ -9096,7 +9455,7 @@ void main(){
                 EndDrawing();
                 if (demo)
                 {
-                    if (frames is >= 74 and <= 106 or 66 or 67 or 68 or 69 or 70 or 71 or 72 or 73 or 3 or 9 or 13 or 17 or 21 or 25 or 29 or 33 or 37 or 41 or 45 or 49 or 53 or >= 54 and <= 65)
+                    if (frames is >= 74 and <= 110 or 66 or 67 or 68 or 69 or 70 or 71 or 72 or 73 or 3 or 9 or 13 or 17 or 21 or 25 or 29 or 33 or 37 or 41 or 45 or 49 or 53 or >= 54 and <= 65)
                         TakeScreenshot("screen" + frames + ".png");
                     if (frames == 10)
                         panel = "Помощь";
@@ -9401,7 +9760,31 @@ void main(){
                         yaw = .35f;
                         pitch = -.42f;
                     }
-                    if (++frames > 106)
+                    if (frames == 106)
+                    {
+                        p.Flying = false;
+                        p.Pos = World.ShoreGap + V.UnitY * 4;
+                        p.Y = 0;
+                        w.Round = 0;
+                        yaw = 0;
+                        pitch = -.09f;
+                    }
+                    if (frames == 107)
+                    {
+                        p.Pos = World.ShoreGap + V.UnitY * .48f;
+                        p.Cmd = new Input { Crouch = true };
+                    }
+                    if (frames == 108)
+                    {
+                        p.Pos = Beach + new V(0, -17);
+                        p.Cmd = new Input { Work = true, Pitch = -.18f };
+                        p.LastInput = w.Time;
+                        w.Props.Add(new CarryProp { Pos = p.Pos - V.UnitY * 1.38f, Y = .85f, Holder = p.Name });
+                        pitch = -.18f;
+                    }
+                    if (frames == 109)
+                        p.Cmd = new Input();
+                    if (++frames > 110)
                         break;
                 }
                 yield return frames;
