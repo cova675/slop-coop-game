@@ -3568,7 +3568,7 @@ class Eden
             voices.Clear();
         }
     }
-    static void Test()
+    internal static void Test()
     {
         static void Check(bool ok, string name)
         {
@@ -6465,8 +6465,12 @@ void main(){
                 sky = C(0x465180);
                 fog = C(0xffbf89);
             }
+#if GODOT_PORT
+            Raylib.SetSky(sky, fog);
+#else
             DrawRectangleGradientV(0, 0, 1280, 405, sky, fog);
             DrawRectangle(0, 405, 1280, 315, fog);
+#endif
             P look = Flat(forward * Cos(pitch), Sin(pitch));
             Eye = Flat(me.Pos, Max(w.Land(me.Pos), -.35f) + me.Y + (me.Down > 0 || me.Anim > 0 && me.Pose == 4 ? .44f : me.Duck ? 1.06f : 1.62f));
             if (me.Flying)
@@ -6620,7 +6624,7 @@ void main(){
     // Процедурный прибой, ночной гул, дождь и короткие сигналы без аудиофайлов.
     class Soundscape : IDisposable
     {
-        AudioStream output;
+        AudioStream output = default!;
         readonly Dictionary<string, Sound> clips = new(StringComparer.Ordinal);
         readonly Dictionary<string, (Music Music, float Gain)> beds = new(StringComparer.Ordinal);
         static readonly string[] effectNames = ["step-earth", "step-sand", "step-stone", "step-wet", "swing",
@@ -6664,6 +6668,11 @@ void main(){
         static string? AudioFile(string key, [System.Runtime.CompilerServices.CallerFilePath] string source = "")
         {
             string relative = Path.Combine("audio", key + ".wav");
+#if GODOT_PORT
+            string? nativeAsset = Raylib.FindProjectAsset(relative);
+            if (nativeAsset != null)
+                return nativeAsset;
+#endif
             foreach (string root in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(source) ?? "", Directory.GetCurrentDirectory() })
             {
                 string path = Path.Combine(root, relative);
@@ -9016,7 +9025,7 @@ void main(){
                     break;
             }
         }
-        public void Run(bool demo)
+        public IEnumerable<int> Run(bool demo)
         {
             int frames = 0;
             while (!WindowShouldClose() && !quit)
@@ -9395,6 +9404,7 @@ void main(){
                     if (++frames > 106)
                         break;
                 }
+                yield return frames;
             }
             Stop();
             fx.Dispose();
@@ -9411,10 +9421,16 @@ void main(){
             Test();
             return;
         }
+        foreach (int _ in Play(args.Contains("--demo")))
+        {
+        }
+    }
+    internal static IEnumerable<int> Play(bool demo)
+    {
         SetConfigFlags(ConfigFlags.Msaa4xHint);
         InitWindow(1280, 720, "LOST EDEN  /  Bereg golosov");
         if (!IsWindowReady())
-            return;
+            yield break;
         SetExitKey(K.Null);
         SetTargetFPS(60);
         InitAudioDevice();
@@ -9430,7 +9446,8 @@ void main(){
         }
         font = Load("arial.ttf", "DejaVuSans.ttf");
         heavy = Load("arialbd.ttf", "DejaVuSans-Bold.ttf");
-        new UI().Run(args.Contains("--demo"));
+        foreach (int frame in new UI().Run(demo))
+            yield return frame;
         UnloadFont(font);
         UnloadFont(heavy);
         if (IsAudioDeviceReady())

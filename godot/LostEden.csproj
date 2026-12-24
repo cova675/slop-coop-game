@@ -1,0 +1,32 @@
+<Project Sdk="Godot.NET.Sdk/4.6.0">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);GODOT_PORT</DefineConstants>
+    <GameSource>$(MSBuildProjectDirectory)/../LostEden.cs</GameSource>
+    <SharedSource>$(BaseIntermediateOutputPath)GodotGameSource.cs</SharedSource>
+  </PropertyGroup>
+  <UsingTask TaskName="PrepareSharedGame" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+        File.WriteAllLines(Destination, File.ReadLines(Source).Where(line => !line.StartsWith("#:")));
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="PrepareSharedGameSource" BeforeTargets="CoreCompile">
+    <PrepareSharedGame Source="$(GameSource)" Destination="$(SharedSource)" />
+    <ItemGroup>
+      <Compile Include="$(SharedSource)" />
+    </ItemGroup>
+  </Target>
+</Project>
